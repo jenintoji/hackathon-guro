@@ -41,7 +41,7 @@ export const BOARD_CASE_INFO: Record<string, { label: string; level: string }> =
   "6": { label: "CASE 6 차량·보행자 없음", level: "시설 안내" },
   VEH_APPROACH: { label: "차량 접근중", level: "경고" },
   LOOK: { label: "평상시 (주변 확인)", level: "안내" },
-  OFF: { label: "미작동", level: "ITS 꺼짐" },
+  OFF: { label: "미작동", level: "시스템 꺼짐" },
 };
 
 /** 캔버스 픽셀 크기와 실제 설치 크기 [m] (차량용 750×1400mm, 보행자용 400×400 / 400×720mm) */

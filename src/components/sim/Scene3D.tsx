@@ -27,7 +27,7 @@ export interface ViewOptions {
   shadows: boolean;
   /** 사실적 효과: 주변 차폐(접촉 그늘)·필름 톤·가장자리 어둡게 (저사양 PC에서는 끄기) */
   realistic: boolean;
-  /** AI 인식 표시: 차량·보행자 감지 박스와 연결선 (관제 화면 느낌) */
+  /** AI 인식 표시: 차량·보행자 감지 박스 */
   aiHud: boolean;
   /** AI 감지 박스를 표시할 대상 (차종별·보행자) */
   hudTypes: HudTypes;
@@ -142,9 +142,13 @@ function RoadNetwork({ net }: { net: Network }) {
 /** 노면 방향 화살표: 차로마다 진행 가능 방향(좌회전·직진·우회전과 조합)을 도색 */
 function arrowShapes(turns: Turn[], base: Vec2, f: Vec2) {
   const r = rightOf(f);
-  const P = (lx: number, ly: number): Vec2 => ({ x: base.x + r.x * lx + f.x * ly, y: base.y + r.y * lx + f.y * ly });
-  const poly = (pts: [number, number][]) => shapeFrom(pts.map(([a, b]) => P(a, b)));
   const hasT = turns.includes("T");
+  // 화살표 전체 폭의 가운데가 차로 중심에 오도록 줄기를 옮김 (우회전·좌회전 날개가 차로 경계선에 닿지 않게)
+  const minX = turns.includes("L") ? -1.75 : hasT ? -0.55 : -0.15;
+  const maxX = turns.includes("R") ? 1.75 : hasT ? 0.55 : 0.15;
+  const cx = -(minX + maxX) / 2;
+  const P = (lx: number, ly: number): Vec2 => ({ x: base.x + r.x * (lx + cx) + f.x * ly, y: base.y + r.y * (lx + cx) + f.y * ly });
+  const poly = (pts: [number, number][]) => shapeFrom(pts.map(([a, b]) => P(a, b)));
   const top = hasT ? 3.6 : 3.0;
   const out = [poly([[-0.15, 0], [0.15, 0], [0.15, top], [-0.15, top]])];
   if (hasT) out.push(poly([[-0.55, 3.5], [0.55, 3.5], [0, 5.2]]));
@@ -223,7 +227,7 @@ function LaneArrows({ net }: { net: Network }) {
 
 // ───────── 차량 / 보행자 (명령형 풀) ─────────
 
-// ───────── AI 인식 표시 (감지 박스·연결선) ─────────
+// ───────── AI 인식 표시 (감지 박스) ─────────
 const HUD_H = { car: 1.65, bus: 3.5, truck: 3.4 } as const;
 const hudLineMat = (c: string) => new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.95, depthTest: false, toneMapped: false });
 const hudVehMats = { car: hudLineMat(HUD_COLOR.car), bus: hudLineMat(HUD_COLOR.bus), truck: hudLineMat(HUD_COLOR.truck) };
@@ -262,57 +266,6 @@ function addPedHud(g: THREE.Group) {
   g.userData.hud = box;
 }
 
-/** 가까운 차량끼리 잇는 얇은 선 (관제 네트워크 느낌) */
-const MAX_LINKS = 900;
-function HudLinks({ c, types }: { c: SimController; types: HudTypes }) {
-  const geo = useMemo(() => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MAX_LINKS * 6), 3));
-    g.setDrawRange(0, 0);
-    return g;
-  }, []);
-  const mat = useMemo(() => new THREE.LineBasicMaterial({ color: "#d1fae5", transparent: true, opacity: 0.45, depthWrite: false, toneMapped: false }), []);
-  const ref = useRef<THREE.LineSegments>(null);
-  useFrame(() => {
-    const lg = ref.current?.geometry;
-    if (!lg) return;
-    const vs = c.sim.vehicles.filter((v) => types[v.type]);
-    const arr = (lg.attributes.position as THREE.BufferAttribute).array as Float32Array;
-    let n = 0;
-    for (let i = 0; i < vs.length && n < MAX_LINKS; i++) {
-      const a = vs[i];
-      // 각 차량에서 25m 이내 가장 가까운 2대와 연결
-      let b1 = -1;
-      let b2 = -1;
-      let d1 = 625;
-      let d2 = 625;
-      for (let j = 0; j < vs.length; j++) {
-        if (j === i) continue;
-        const dx = vs[j].pos.x - a.pos.x;
-        const dy = vs[j].pos.y - a.pos.y;
-        const dd = dx * dx + dy * dy;
-        if (dd < d1) {
-          d2 = d1;
-          b2 = b1;
-          d1 = dd;
-          b1 = j;
-        } else if (dd < d2) {
-          d2 = dd;
-          b2 = j;
-        }
-      }
-      for (const j of [b1, b2]) {
-        if (j < 0 || j < i || n >= MAX_LINKS) continue;
-        const b = vs[j];
-        arr.set([a.pos.x, 1.0, a.pos.y, b.pos.x, 1.0, b.pos.y], n * 6);
-        n++;
-      }
-    }
-    lg.setDrawRange(0, n * 2);
-    lg.attributes.position.needsUpdate = true;
-  });
-  return <lineSegments ref={ref} geometry={geo} material={mat} renderOrder={9} frustumCulled={false} />;
-}
 
 /** 강조 대상이 아닌 차량: 반투명 회색 */
 const ghostMat = new THREE.MeshStandardMaterial({ color: "#b4bcc8", transparent: true, opacity: 0.14, depthWrite: false, roughness: 0.6 });
@@ -731,8 +684,13 @@ export default function Scene3D({
               <Environment files={ENV_HDRI} environmentIntensity={0.06} />
             </Suspense>
           </EnvErrorBoundary>
-          <hemisphereLight args={["#2b3a5c", "#14110d", 0.35]} />
-          <SunLight position={MOON} intensity={0.45} color="#9fb6ff" />
+          <hemisphereLight args={["#3a4d78", "#2a2218", 0.75]} />
+          <SunLight position={MOON} intensity={0.6} color="#9fb6ff" />
+          {/* 도로 조명: 교차로 중앙·각 접근로 위에 가로등 빛(나트륨/LED 혼합 톤)을 깔아 노면이 너무 어둡지 않게 */}
+          <pointLight position={[0, 22, 0]} intensity={2600} distance={110} decay={2} color="#ffe2b8" />
+          {DIRS.map((d) => (
+            <pointLight key={d} position={[OUT_DIR[d].x * 42, 16, OUT_DIR[d].y * 42]} intensity={1300} distance={80} decay={2} color="#ffe6c4" />
+          ))}
         </>
       ) : (
         <>
@@ -756,7 +714,6 @@ export default function Scene3D({
       <PedSignals c={c} net={net} />
       <AICrosswalkEquipment c={c} net={net} />
       <Agents c={c} selection={selection} hud={view.aiHud} hudTypes={view.hudTypes} focusDir={view.focusDir} focusTurn={view.focusTurn} />
-      {view.aiHud && <HudLinks c={c} types={view.hudTypes} />}
       {view.showQueue && <QueueOverlay c={c} net={net} />}
       {view.showRisk && <RiskMarkers c={c} />}
       {view.showZones && <Zones c={c} net={net} />}

@@ -8,7 +8,7 @@ import type { BoardState, Network, SignalColor, SignalPole, Vec2 } from "@/sim/t
 import { type SimController, useController } from "./controller";
 import { boardSize, drawBoard, preloadBoards, type PedBoardType } from "./LedBoard";
 import type { Selection } from "./Scene3D";
-import { pedFigureTexture, signTexture } from "./textures";
+import { pedFigureTexture } from "./textures";
 
 // 국내 교차로 시설물 형태를 단순화한 모델
 // - 차량 신호: 건너편 우측 보도의 지주 + 가로형 암 + 횡형 4색(적·황·녹색 좌회전 화살표·녹) 신호등
@@ -72,8 +72,9 @@ function SignalPoleModel({
   const armAng = Math.atan2(pole.armDir.y, pole.armDir.x);
   const rot = rotOf(pole.face);
   const at = (d: number): Vec2 => add(pole.base, mul(pole.armDir, d));
-  const end = at(pole.armLength);
-  const sign = useMemo(() => signTexture(), []);
+  const armLength = pole.armLength;
+  const end = at(armLength);
+
   return (
     <group
       onClick={(e: ThreeEvent<MouseEvent>) => {
@@ -90,7 +91,7 @@ function SignalPoleModel({
       </mesh>
       {/* 가로형 암 */}
       <mesh position={[(pole.base.x + end.x) / 2, ARM_Y, (pole.base.y + end.y) / 2]} rotation={[0, -armAng, Math.PI / 2]} material={poleMat}>
-        <cylinderGeometry args={[0.07, 0.1, pole.armLength, 10]} />
+        <cylinderGeometry args={[0.07, 0.1, armLength, 10]} />
       </mesh>
       {/* 신호등 */}
       {pole.heads.map((h, hi) => {
@@ -138,13 +139,7 @@ function SignalPoleModel({
           </group>
         );
       })}
-      {/* 규제 표지 (직진·우회전) — 지주 아래쪽, 접근 차량을 향함 */}
-      <group position={[pole.base.x, 3.3, pole.base.y]} rotation={[0, rot, 0]}>
-        <mesh position={[0, 0, 0.22]}>
-          <circleGeometry args={[0.38, 32]} />
-          <meshStandardMaterial map={sign} emissive="#ffffff" emissiveMap={sign} emissiveIntensity={0.35} />
-        </mesh>
-      </group>
+
       {/* 스마트교차로 검지 카메라 (암 끝) */}
       {smart && (
         <group position={[end.x, ARM_Y + 0.25, end.y]} rotation={[0, rot, 0]}>

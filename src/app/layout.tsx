@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "AI 스마트교차로 3D 시뮬레이터",
-  description: "교차로 구조·교통 수요·신호체계·ITS 적용 전후를 비교하는 가상 3D 교통 시뮬레이터",
+  description: "교차로 구조·교통 수요·신호체계·시스템 적용 전후를 비교하는 가상 3D 교통 시뮬레이터",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -284,4 +284,10 @@ export interface TimeSample {
   risk: number; // 누적 가상 위험도
   activeVehicles: number;
   activePeds: number;
+  // ITS 누적 작동 (집계 구간 기준)
+  pedExtCount: number;
+  pedExtTotal: number; // 초
+  smartExtend: number;
+  smartGapOut: number;
+  aiWarn: number;
 }

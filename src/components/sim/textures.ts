@@ -384,40 +384,6 @@ export function pedFigureTexture(kind: "stop" | "walk") {
   });
 }
 
-// ───────── 규제 표지 (직진·우회전) ─────────
-
-export function signTexture() {
-  return canvasTex("sign-straight-right", 128, 128, (g) => {
-    g.fillStyle = "#1d5fd1";
-    g.beginPath();
-    g.arc(64, 64, 62, 0, Math.PI * 2);
-    g.fill();
-    g.strokeStyle = "#fff";
-    g.lineWidth = 6;
-    g.stroke();
-    g.fillStyle = "#fff";
-    g.lineWidth = 12;
-    g.lineCap = "butt";
-    g.beginPath();
-    g.moveTo(52, 108);
-    g.lineTo(52, 40);
-    g.stroke();
-    g.beginPath();
-    g.moveTo(52, 18);
-    g.lineTo(34, 42);
-    g.lineTo(70, 42);
-    g.fill();
-    g.beginPath();
-    g.moveTo(52, 80);
-    g.quadraticCurveTo(52, 64, 78, 64);
-    g.stroke();
-    g.beginPath();
-    g.moveTo(100, 64);
-    g.lineTo(76, 46);
-    g.lineTo(76, 82);
-    g.fill();
-  });
-}
 
 // ───────── 야간 ─────────
 

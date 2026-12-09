@@ -201,7 +201,7 @@ export function HelpTip({ text, label = "설명" }: { text: ReactNode; label?: s
         onFocus={show}
         onBlur={() => setPos(null)}
         onClick={(e) => e.stopPropagation()}
-        className="inline-flex h-3.5 w-3.5 shrink-0 cursor-help items-center justify-center rounded-full border border-zinc-500 text-[9px] font-bold leading-none text-zinc-400 hover:border-sky-400 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+        className="inline-flex h-3.5 w-3.5 shrink-0 cursor-default items-center justify-center rounded-full border border-zinc-500 text-[9px] font-bold leading-none text-zinc-400 hover:border-sky-400 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
       >
         ?
       </button>

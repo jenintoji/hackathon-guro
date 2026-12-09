@@ -18,14 +18,14 @@ const LAST_KEY = "its-sim.lastProject";
 type DrawerId = "road" | "traffic" | "signal" | "its" | "run" | "project";
 type ModalId = "help" | null;
 type PageId = "live" | "analysis";
-type NavId = DrawerId | "kpi";
+type NavId = DrawerId;
 
 const NAV: { id: NavId; icon: IconName; label: string; title: string; errPrefix?: string }[] = [
   { id: "road", icon: "road", label: "도로", title: "도로 모양 설정", errPrefix: "intersection" },
   { id: "traffic", icon: "car", label: "교통량", title: "차량·보행자 수", errPrefix: "demand" },
   { id: "signal", icon: "signal", label: "신호", title: "신호 시간 설정", errPrefix: "signal" },
-  { id: "its", icon: "its", label: "ITS", title: "ITS 시스템 세부 설정", errPrefix: "its" },
-  { id: "kpi", icon: "chart", label: "통계·분석", title: "통계·분석 탭으로 이동" },
+  { id: "its", icon: "its", label: "시스템", title: "시스템 세부 설정", errPrefix: "its" },
+
   { id: "run", icon: "clock", label: "실행 조건", title: "실행 조건", errPrefix: "run" },
   { id: "project", icon: "save", label: "저장", title: "저장·불러오기" },
 ];
@@ -33,9 +33,9 @@ const NAV: { id: NavId; icon: IconName; label: string; title: string; errPrefix?
 const VIEW_TOGGLES = [
   ["showQueue", "대기행렬 구간"],
   ["showRisk", "위험 상황"],
-  ["showZones", "ITS 검지 영역"],
+  ["showZones", "시스템 검지 영역"],
   ["showPaths", "차량 주행 경로"],
-  ["aiHud", "AI 인식 박스·연결선"],
+  ["aiHud", "AI 인식 박스"],
   ["shadows", "그림자 (저사양 시 해제)"],
   ["realistic", "후처리 효과 (저사양 시 해제)"],
 ] as const;
@@ -102,13 +102,8 @@ export default function SimulatorApp() {
   const running = c.state === "running";
   const unsaved = saveMsg?.ok && saveMsg.snapshot !== JSON.stringify(c.draft);
   const navClick = (id: NavId) => {
-    if (id === "kpi") {
-      setPage("analysis");
-      setDrawer(null);
-    } else {
-      setPage("live");
-      setDrawer(drawer === id ? null : id);
-    }
+    setPage("live");
+    setDrawer(drawer === id ? null : id);
   };
   const drawerDef = NAV.find((n) => n.id === drawer);
 
@@ -182,7 +177,7 @@ export default function SimulatorApp() {
         {/* 좌측 아이콘 메뉴 */}
         <nav className="flex w-[68px] shrink-0 flex-col items-center gap-1 border-r border-zinc-800 bg-[#121317] py-2" aria-label="메뉴">
           {NAV.map((n) => {
-            const active = n.id === "kpi" ? page === "analysis" : drawer === n.id;
+            const active = page === "live" && drawer === n.id;
             const hasErr = !!n.errPrefix && c.errors.some((e) => e.field.startsWith(n.errPrefix!));
             return (
               <button
@@ -205,7 +200,9 @@ export default function SimulatorApp() {
             <AnalysisPage c={c} />
           </div>
         ) : (
-        <>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* 간편 조정 패널은 3D 화면 영역만 줄이고 하단 대시보드는 전체 폭 유지 */}
+          <div className="flex min-h-0 flex-1">
         <QuickPanel
           open={quick}
           setOpen={setQuick}
@@ -216,8 +213,7 @@ export default function SimulatorApp() {
           onCamera={(k) => camera.current?.preset(k)}
           counts={{ car: sim.vehicles.filter((v) => v.type === "car").length, bus: sim.vehicles.filter((v) => v.type === "bus").length, truck: sim.vehicles.filter((v) => v.type === "truck").length, ped: sim.peds.length }}
         />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <main className="relative min-h-0 flex-1 overflow-hidden">
+          <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
             <Scene3D c={c} view={view} selection={selection} onSelect={setSelection} cameraApi={camera} />
 
             {/* 설정 서랍 */}
@@ -265,6 +261,7 @@ export default function SimulatorApp() {
               </div>
             </div>
           </main>
+          </div>
 
           {/* 하단 분석 */}
           <section className="grid h-[248px] shrink-0 grid-cols-[1fr_1.5fr_1fr_1fr] gap-2 border-t border-zinc-800 bg-[#0c0d10] p-2" aria-label="분석">
@@ -274,7 +271,6 @@ export default function SimulatorApp() {
             <AlertsPanel c={c} />
           </section>
         </div>
-        </>
         )}
       </div>
 
@@ -282,7 +278,7 @@ export default function SimulatorApp() {
         <Modal title="사용 방법" onClose={() => setModal(null)}>
           <ul className="flex list-disc flex-col gap-1.5 pl-4 text-xs leading-relaxed text-zinc-300">
             <li>▶ 시작: 기본 시나리오(출근 시간대) 실행</li>
-            <li>간편 조정 (좌측 접이식 탭): 주·야간, ITS 시스템 켜기/끄기, 차로 강조, 보기·시점. 탭 클릭 시 패널 펼침</li>
+            <li>간편 조정 (좌측 접이식 탭): 주·야간, 시스템 켜기/끄기, 차로 강조, 보기·시점. 탭 클릭 시 패널 펼침</li>
             <li>좌측 메뉴: 도로 구조·교통량·신호시간 설정 (도로 구조 변경 시 교차로 재생성)</li>
             <li>3D 화면: 드래그 회전 · 우클릭 드래그 이동 · 휠 확대 · 차량/보행자/신호등 클릭 시 상세 정보</li>
             <li>차로 강조: 진입 방향·회전 방향 선택 시 해당 차량만 표시, 나머지 반투명</li>
@@ -500,7 +496,7 @@ function HudTypeFilter({ view, setView, counts }: { view: ViewOptions; setView: 
     <fieldset className={`mt-2 ${off ? "opacity-50" : ""}`} disabled={off}>
       <legend className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-zinc-300">
         AI 감지 박스 대상
-        <HelpTip text="선택한 차종·보행자에만 감지 박스 표시. 박스 색으로 대상 구분 (AI 인식 박스·연결선 켜짐 상태에서 적용)" />
+        <HelpTip text="선택한 차종·보행자에만 감지 박스 표시. 박스 색으로 대상 구분 (AI 인식 박스 켜짐 상태에서 적용)" />
       </legend>
       <div className="grid grid-cols-2 gap-1">
         {HUD_TARGETS.map((t) => (
@@ -519,7 +515,7 @@ function HudTypeFilter({ view, setView, counts }: { view: ViewOptions; setView: 
 type QuickId = "daynight" | "its" | "focus" | "view";
 const QUICK: { id: QuickId; icon: React.ReactNode; label: string }[] = [
   { id: "daynight", icon: <span className="text-base leading-none">☀</span>, label: "주·야간" },
-  { id: "its", icon: <Icon name="its" size={18} />, label: "ITS" },
+  { id: "its", icon: <Icon name="its" size={18} />, label: "시스템" },
   { id: "focus", icon: <span className="text-base leading-none">◎</span>, label: "차로 강조" },
   { id: "view", icon: <Icon name="eye" size={18} />, label: "보기·시점" },
 ];

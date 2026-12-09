@@ -209,7 +209,7 @@ export function AlertsPanel({ c }: { c: SimController }) {
   useController(c);
   const sim = c.sim;
   const items = sim.events.filter((e) => e.kind !== "signal").slice(-40).reverse();
-  const icon = (k: string) => (k.startsWith("risk_") ? { i: "▲", c: "text-red-400", t: "위험" } : k === "ai_warn" ? { i: "◆", c: "text-amber-400", t: "AI" } : { i: "●", c: "text-sky-400", t: "ITS" });
+  const icon = (k: string) => (k.startsWith("risk_") ? { i: "▲", c: "text-red-400", t: "위험" } : k === "ai_warn" ? { i: "◆", c: "text-amber-400", t: "AI" } : { i: "●", c: "text-sky-400", t: "시스템" });
   const counts = sim.kpi().riskCounts;
   return (
     <Panel title="알림" right={<span className="text-[10px] text-zinc-500">{Object.entries(counts).map(([k, n]) => `${RISK_LABEL[k] ?? k} ${n}`).slice(0, 2).join(" · ")}</span>}>
@@ -226,7 +226,7 @@ export function AlertsPanel({ c }: { c: SimController }) {
             </li>
           );
         })}
-        {!items.length && <li className="text-[11px] text-zinc-600">위험 상황·ITS 작동 알림 없음</li>}
+        {!items.length && <li className="text-[11px] text-zinc-600">위험 상황·시스템 작동 알림 없음</li>}
       </ul>
     </Panel>
   );

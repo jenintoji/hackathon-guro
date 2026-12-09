@@ -24,4 +24,7 @@ body {
   color: var(--foreground);
   font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", var(--font-geist-sans), sans-serif;
   color-scheme: dark;
+  /* 한글 줄바꿈은 단어(어절) 단위로: "대기행렬"이 "대기행/렬"로 끊기지 않게 */
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }

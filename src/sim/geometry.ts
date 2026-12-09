@@ -146,7 +146,17 @@ export interface ArmInfo {
   wout: number; // 진출측 폭
 }
 
+/**
+ * 접근로 폭. 도류화 여부와 관계없이 교차로 중앙이 정사각형이 되도록
+ * 모든 접근로의 진입·진출 측 도로 폭을 가장 넓은 값으로 맞춘다(남는 폭은 길어깨).
+ */
 export function armInfo(cfg: IntersectionConfig, d: Dir): ArmInfo {
+  const raw = rawArmInfo(cfg, d);
+  const H = Math.max(...DIRS.map((x) => rawArmInfo(cfg, x)).flatMap((x) => [x.win, x.wout]));
+  return { ...raw, win: H, wout: H };
+}
+
+function rawArmInfo(cfg: IntersectionConfig, d: Dir): ArmInfo {
   const a = cfg.approaches[d];
   const w = cfg.laneWidth;
   const m = cfg.median ? 2 : 0.3;
@@ -375,7 +385,7 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
       const q = -(m / 2 + j * w);
       marks.push({ a: at(d, cwNear + CROSSWALK_WIDTH + 0.5, q), b: at(d, L, q), kind: "dashed" });
     }
-    marks.push({ a: at(d, stopDist, m / 2), b: at(d, stopDist, info.win), kind: "stop" });
+    marks.push({ a: at(d, stopDist, m / 2), b: at(d, stopDist, m / 2 + info.inLanes.length * w), kind: "stop" });
   }
 
   // 차량 신호: 국내 표준 배치 — 교차로 건너편(정지선 반대쪽) 우측 보도에 지주를 세우고
@@ -389,7 +399,12 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
     const nIn = arms[d].inLanes.length;
     const mainQ = cfg.approaches[d].leftLane ? m / 2 + w : m / 2 + w * 0.5;
     const heads: SignalPole["heads"] = [{ offset: baseQ - mainQ, kind: "4" }];
-    if (nIn >= 3) heads.push({ offset: baseQ - (m / 2 + w * (nIn - 0.5)), kind: "3" });
+    if (nIn >= 3) {
+      // 보조 3색 신호등도 지주에 붙이지 않고 등화 암 위(지주와 4색 신호등 사이)에 단다
+      const o4 = heads[0].offset;
+      const raw = baseQ - (m / 2 + w * (nIn - 0.5));
+      heads.push({ offset: Math.min(Math.max(raw, o4 / 2, 2.6), o4 - 2.2), kind: "3" });
+    }
     const armDir = mul(rightOf(IN_DIR[d]), -1);
     return { dir: d, base, armDir, armLength: Math.max(...heads.map((h) => h.offset)) + 0.8, face: OUT_DIR[d], heads };
   });
@@ -412,7 +427,7 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
   // 검지 영역
   for (const d of DIRS) {
     const info = arms[d];
-    detectZones.push({ id: `smart-${d}`, kind: "smart", pts: [at(d, stopDist, m / 2), at(d, stopDist + 60, m / 2), at(d, stopDist + 60, info.win), at(d, stopDist, info.win)] });
+    detectZones.push({ id: `smart-${d}`, kind: "smart", pts: [at(d, stopDist, m / 2), at(d, stopDist + 60, m / 2), at(d, stopDist + 60, m / 2 + info.inLanes.length * w), at(d, stopDist, m / 2 + info.inLanes.length * w)] });
   }
   for (const cw of crosswalks) {
     const dir = norm(sub(cw.b, cw.a));

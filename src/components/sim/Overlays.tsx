@@ -101,7 +101,7 @@ function Stat({ label, value, sub }: { label: string; value: string; sub?: strin
   );
 }
 
-/** 상단 좌측: ITS 시스템 켜기/끄기 */
+/** 시스템 켜기/끄기 카드 */
 export function ITSCard({ c, onDetail, className = "w-[300px]" }: { c: SimController; onDetail: () => void; className?: string }) {
   useController(c);
   const d = c.draft.its;
@@ -125,7 +125,7 @@ export function ITSCard({ c, onDetail, className = "w-[300px]" }: { c: SimContro
   ];
   return (
     <Glass
-      title="ITS 시스템"
+      title="시스템"
       className={className}
       right={
         <button onClick={onDetail} className="text-[10px] text-sky-300 hover:underline">

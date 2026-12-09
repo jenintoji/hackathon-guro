@@ -240,7 +240,7 @@ export function RunSettings({ c }: { c: SimController }) {
   );
 }
 
-// ───────── ITS 상세 ─────────
+// ───────── 시스템 상세 ─────────
 
 export function ITSSettings({ c }: { c: SimController }) {
   const { d, up, err } = useDraft(c);

@@ -2,12 +2,13 @@
 
 import { matchDemandPreset, DEMAND_PRESETS } from "@/sim/config";
 import { RISK_WEIGHTS, type DirStats, type KPIResult } from "@/sim/engine";
-import { DIRS, DIR_LABEL, KPI_VERSION, type Dir } from "@/sim/types";
+import { DIRS, DIR_LABEL, KPI_VERSION, type Dir, type EventKind, type ScenarioConfig } from "@/sim/types";
 import type { Simulation } from "@/sim/engine";
 import { type SimController, useController } from "./controller";
 import { KPI_DEFS, RISK_LABEL, serviceGrade } from "./kpiDefs";
 import { LineChart, SERIES_COLORS } from "./LineChart";
 import { downloadJSON } from "./storage";
+import { useState } from "react";
 import { Button, fmt, fmtTime, Term } from "./ui";
 import { downloadXlsx, type Cell, type Sheet } from "./xlsx";
 
@@ -33,7 +34,7 @@ const SHEETS: Record<string, SheetDef> = {
     title: "핵심 지표",
     build: (sim) => {
       const k = sim.kpi();
-      return { name: "핵심 지표", rows: [["구분", "지표", "값", "단위", "정의"], ...KPI_DEFS.map((d) => [{ traffic: "차량", ped: "보행", safety: "안전(가상)", its: "ITS" }[d.group], d.label, r1(k[d.key] as number, d.digits), d.unit, d.formula] as Cell[]), ["", "서비스 수준(LOS)", serviceGrade(k.avgWaitTime).grade, "", "평균 정지지체 기준"]] };
+      return { name: "핵심 지표", rows: [["구분", "지표", "값", "단위", "정의"], ...KPI_DEFS.map((d) => [{ traffic: "차량", ped: "보행", safety: "안전(가상)", its: "시스템" }[d.group], d.label, r1(k[d.key] as number, d.digits), d.unit, d.formula] as Cell[]), ["", "서비스 수준(LOS)", serviceGrade(k.avgWaitTime).grade, "", "평균 정지지체 기준"]] };
     },
   },
   series: {
@@ -83,11 +84,29 @@ const SHEETS: Record<string, SheetDef> = {
       return { name: "위험 상황", rows: [["종류", "횟수(회)", "가중치"], ...Object.entries(k.riskCounts).map(([key, v]) => [RISK_LABEL[key] ?? key, v, RISK_WEIGHTS[key] ?? 1])] };
     },
   },
+  pedExtSeries: {
+    title: "보행신호 연장 추이",
+    build: (sim) => ({ name: "보행신호 연장 추이", rows: [["시간(초)", "경과", "누적 연장 횟수(회)", "누적 연장시간(초)", "보행 대기시간(초)"], ...sim.series.map((p) => [r1(p.t, 1), fmtTime(p.t), p.pedExtCount, r1(p.pedExtTotal, 0), r1(p.pedWait)])] }),
+  },
+  pedExtLog: { title: "보행신호 연장 기록", build: (sim) => logSheet(sim, "보행신호 연장 기록", ["ped_ext_start", "ped_ext_end", "ped_ext_fail"]) },
+  aiSeries: {
+    title: "AI 경고 추이",
+    build: (sim) => ({ name: "AI 경고 추이", rows: [["시간(초)", "경과", "누적 경고(회)", "가상 위험도 누적(점)"], ...sim.series.map((p) => [r1(p.t, 1), fmtTime(p.t), p.aiWarn, r1(p.risk)])] }),
+  },
+  aiLog: { title: "AI 경고 기록", build: (sim) => logSheet(sim, "AI 경고 기록", ["ai_warn"]) },
+  smartSeries: {
+    title: "스마트교차로 조정 추이",
+    build: (sim) => ({ name: "스마트교차로 조정 추이", rows: [["시간(초)", "경과", "누적 녹색 연장(회)", "누적 조기 종료(회)", ...DIRS.map((d) => `대기행렬 ${DIR_LABEL[d]}(대)`)], ...sim.series.map((p) => [r1(p.t, 1), fmtTime(p.t), p.smartExtend, p.smartGapOut, ...DIRS.map((d) => p.queueByDir[d])])] }),
+  },
+  smartLog: { title: "스마트교차로 조정 기록", build: (sim) => logSheet(sim, "스마트교차로 조정 기록", ["smart_adjust"]) },
   events: {
     title: "이벤트 기록",
     build: (sim) => ({ name: "이벤트 기록", rows: [["시간(초)", "경과", "종류", "내용"], ...sim.events.filter((e) => e.kind !== "signal").map((e) => [r1(e.t, 1), fmtTime(e.t), e.kind, e.msg])] }),
   },
 };
+function logSheet(sim: Simulation, name: string, kinds: EventKind[]): Sheet {
+  return { name, rows: [["시간(초)", "경과", "내용"], ...sim.events.filter((e) => kinds.includes(e.kind)).map((e) => [r1(e.t, 1), fmtTime(e.t), e.msg] as Cell[])] };
+}
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
 function exportSheets(sim: Simulation, keys: string[], file: string) {
   downloadXlsx(`${file}-${stamp()}.xlsx`, keys.map((k) => SHEETS[k].build(sim)));
@@ -203,15 +222,13 @@ export function AnalysisPage({ c }: { c: SimController }) {
   const grade = serviceGrade(k.avgWaitTime);
   const preset = matchDemandPreset(cfg);
   const series = sim.series;
-  const slipDirs = DIRS.filter((d) => sim.net.crosswalks.some((x) => x.kind === "slip" && x.arm === d));
   const riskEntries = Object.entries(k.riskCounts).sort((a, b) => b[1] - a[1]);
   const riskMax = Math.max(1, ...riskEntries.map(([, v]) => v));
-  const warnMax = Math.max(1, ...DIRS.map((d) => k.byDir[d].aiWarn.total));
-  const extMax = Math.max(1, ...DIRS.map((d) => k.byDir[d].pedExtTotal));
   const itsOn = [cfg.its.pedExtension.enabled && "보행신호 자동연장", cfg.its.smart.enabled && "스마트교차로", cfg.its.aiCrosswalk.enabled && "AI 횡단보도"].filter(Boolean) as string[];
 
   const exportResult = () => downloadJSON(`분석결과-${stamp()}.json`, { kpiVersion: KPI_VERSION, simTime: sim.t, config: cfg, kpi: k, series, liveChanges: sim.liveChanges });
   const xl = (...keys: string[]) => () => exportSheets(sim, keys, keys.length === 1 ? SHEETS[keys[0]].title : "통계분석");
+  const [tab, setTab] = useState<AnalysisTab>("all");
 
   return (
     <div className="h-full overflow-y-auto bg-[#0c0d10] p-4">
@@ -223,7 +240,7 @@ export function AnalysisPage({ c }: { c: SimController }) {
             경과 {fmtTime(sim.t)} / {fmtTime(cfg.run.duration)} · 집계 {fmt(k.measuredTime, 0)}초
           </span>
           <span>교통량: {preset ? DEMAND_PRESETS[preset].label : "직접 입력"}</span>
-          <span>ITS: {itsOn.length ? itsOn.join(" · ") : "모두 꺼짐"}</span>
+          <span>시스템: {itsOn.length ? itsOn.join(" · ") : "모두 꺼짐"}</span>
           <span className="text-zinc-500">시나리오 #{cfg.run.seed} · 계산 버전 {KPI_VERSION}</span>
           <span className="ml-auto flex gap-1.5">
             <Button onClick={xl(...Object.keys(SHEETS))} variant="primary" className="whitespace-nowrap">
@@ -245,6 +262,23 @@ export function AnalysisPage({ c }: { c: SimController }) {
           </p>
         )}
 
+        {/* 분석 탭: 총괄 + 시스템별 */}
+        <div className="flex gap-1 border-b border-zinc-800" role="tablist" aria-label="분석 화면">
+          {ANALYSIS_TABS.map((t) => {
+            const on = t.its ? cfg.its[t.its].enabled : null;
+            return (
+              <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-1.5 text-[12px] ${tab === t.id ? "border-sky-500 font-semibold text-sky-200" : "border-transparent text-zinc-400 hover:text-zinc-100"}`}>
+                {t.label}
+                {on !== null && <span className={`rounded px-1 text-[9px] ${on ? "bg-sky-900/70 text-sky-200" : "bg-zinc-800 text-zinc-500"}`}>{on ? "켜짐" : "꺼짐"}</span>}
+              </button>
+            );
+          })}
+        </div>
+        {tab === "pedExt" && <PedExtTab c={c} xl={xl} />}
+        {tab === "ai" && <AiTab c={c} xl={xl} />}
+        {tab === "smart" && <SmartTab c={c} xl={xl} />}
+        {tab === "all" && (
+        <>
         {/* 핵심 지표 */}
         <div className="grid grid-cols-4 gap-2 xl:grid-cols-8">
           <Tile label="서비스 수준(LOS)" value={warm ? "-" : grade.grade} sub={warm ? "집계 전" : grade.label} accent={warm ? undefined : grade.color} />
@@ -254,7 +288,7 @@ export function AnalysisPage({ c }: { c: SimController }) {
           <Tile label="보행 대기시간" value={fmt(k.pedAvgWait, 1)} unit="초" />
           <Tile label="횡단 완료율" value={fmt(k.pedCompletion, 1)} unit="%" />
           <Tile label="가상 위험도" value={fmt(k.riskScore, 1)} unit="점" sub="실제 사고 확률 아님" />
-          <Tile label="ITS 작동" value={fmt(k.pedExtCount + k.smartAdjustCount + k.aiWarnCount, 0)} unit="회" sub={`연장 ${k.pedExtCount} · 조정 ${k.smartAdjustCount} · 경고 ${k.aiWarnCount}`} />
+          <Tile label="시스템 작동" value={fmt(k.pedExtCount + k.smartAdjustCount + k.aiWarnCount, 0)} unit="회" sub={`연장 ${k.pedExtCount} · 조정 ${k.smartAdjustCount} · 경고 ${k.aiWarnCount}`} />
         </div>
 
         {/* 시간 흐름 */}
@@ -299,91 +333,13 @@ export function AnalysisPage({ c }: { c: SimController }) {
           </Card>
         </div>
 
-        {/* ITS 방향별 */}
+        {/* 시스템 방향별 */}
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           <Card title={<Term>AI 횡단보도</Term>} sub={cfg.its.aiCrosswalk.enabled ? `방향별 경고 · 전체 ${k.aiWarnCount}회 · 도류화 접근속도 ${fmt(k.slipApproachSpeed, 1)}km/h` : "꺼짐"} onExport={xl("aiWarn")}>
-            {!slipDirs.length ? (
-              <p className="text-[12px] text-zinc-400">미설치 (도류화 우회전 차로 없음)</p>
-            ) : (
-              <>
-                <Legend items={WARN_KINDS.map((w) => ({ label: w.label, color: w.color }))} />
-                <table className="w-full table-fixed text-[11px]">
-                  <thead>
-                    <tr className="text-zinc-400">
-                      <th className="w-16 py-1 text-left font-normal">방향</th>
-                      <th className="text-left font-normal">경고 구성</th>
-                      {WARN_KINDS.map((w) => (
-                        <th key={w.key} className="w-14 text-right font-normal">
-                          {w.short}
-                        </th>
-                      ))}
-                      <th className="w-12 text-right font-normal">합계</th>
-                    </tr>
-                  </thead>
-                  <tbody className="tabular-nums">
-                    {DIRS.map((d) => {
-                      const w = k.byDir[d].aiWarn;
-                      const has = slipDirs.includes(d);
-                      return (
-                        <tr key={d} className="border-t border-zinc-800/70">
-                          <td className="py-1.5 text-zinc-200">{DIR_LABEL[d]}쪽</td>
-                          <td className="pr-2">
-                            {has ? (
-                              <div className="flex h-3 w-full gap-[2px] overflow-hidden" style={{ width: `${(w.total / warnMax) * 100}%`, minWidth: w.total ? 4 : 0 }} title={`${DIR_LABEL[d]}쪽 경고 ${w.total}회`}>
-                                {WARN_KINDS.map((kind) => (w[kind.key] > 0 ? <div key={kind.key} style={{ flex: w[kind.key], background: kind.color }} className="h-full first:rounded-l-sm last:rounded-r-[4px]" /> : null))}
-                              </div>
-                            ) : (
-                              <span className="text-zinc-600">미설치</span>
-                            )}
-                          </td>
-                          {WARN_KINDS.map((kind) => (
-                            <td key={kind.key} className="text-right text-zinc-200">
-                              {has ? w[kind.key] : "-"}
-                            </td>
-                          ))}
-                          <td className="text-right font-semibold text-zinc-50">{has ? w.total : "-"}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </>
-            )}
+            <AiWarnTable c={c} />
           </Card>
           <Card title={<Term>보행신호 자동연장</Term>} sub={cfg.its.pedExtension.enabled ? `방향별 · 전체 ${k.pedExtCount}회 · 총 연장시간 ${fmt(k.pedExtTotal, 0)}초` : "꺼짐"} onExport={xl("pedExt")}>
-            <table className="w-full table-fixed text-[11px]">
-              <thead>
-                <tr className="text-zinc-400">
-                  <th className="w-16 py-1 text-left font-normal">횡단보도</th>
-                  <th className="w-16 text-right font-normal">설정</th>
-                  <th className="w-14 text-right font-normal">연장 횟수</th>
-                  <th className="w-16 text-right font-normal">연장시간</th>
-                  <th className="pl-3 text-left font-normal">연장시간 비교</th>
-                  <th className="w-20 text-right font-normal">
-                    <span className="inline-flex justify-end">
-                      <Term>잔류 보행자</Term>
-                    </span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="tabular-nums">
-                {DIRS.map((d) => {
-                  const s = k.byDir[d];
-                  return (
-                    <tr key={d} className="border-t border-zinc-800/70">
-                      <td className="py-1.5 text-zinc-200">{DIR_LABEL[d]}쪽</td>
-                      <td className="text-right text-zinc-400">{cfg.its.pedExtension.extendSec[d] ? `+${cfg.its.pedExtension.extendSec[d]}초` : "미적용"}</td>
-                      <td className="text-right text-zinc-100">{s.pedExtCount}</td>
-                      <td className="text-right text-zinc-100">{fmt(s.pedExtTotal, 0)}초</td>
-                      <td className="pl-3">
-                        <Bar value={s.pedExtTotal} max={extMax} color="#22d3ee" />
-                      </td>
-                      <td className="text-right text-zinc-100">{s.pedStranded}명</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <PedExtTable c={c} />
           </Card>
         </div>
 
@@ -410,6 +366,8 @@ export function AnalysisPage({ c }: { c: SimController }) {
             <KpiTable c={c} />
           </Card>
         </div>
+        </>
+        )}
       </div>
     </div>
   );
@@ -423,7 +381,7 @@ export function KpiTable({ c }: { c: SimController }) {
     ["traffic", "차량 소통"],
     ["ped", "보행"],
     ["safety", "안전 (가상)"],
-    ["its", "ITS 작동"],
+    ["its", "시스템 작동"],
   ] as const;
   return (
     <div className="max-h-[420px] overflow-y-auto">
@@ -450,5 +408,288 @@ export function KpiTable({ c }: { c: SimController }) {
           .join(" · ")}
       </p>
     </div>
+  );
+}
+
+// ───────── 시스템별 분석 탭 ─────────
+
+type AnalysisTab = "all" | "pedExt" | "ai" | "smart";
+const ANALYSIS_TABS: { id: AnalysisTab; label: string; its?: keyof ScenarioConfig["its"] }[] = [
+  { id: "all", label: "총괄" },
+  { id: "pedExt", label: "보행신호 자동연장", its: "pedExtension" },
+  { id: "ai", label: "AI 횡단보도", its: "aiCrosswalk" },
+  { id: "smart", label: "스마트교차로", its: "smart" },
+];
+type Xl = (...keys: string[]) => () => void;
+
+/** AI 횡단보도 방향별 경고 표 (경고 종류 누적 막대) */
+function AiWarnTable({ c }: { c: SimController }) {
+  useController(c);
+  const sim = c.sim;
+  const k = sim.kpi();
+  const slipDirs = DIRS.filter((d) => sim.net.crosswalks.some((x) => x.kind === "slip" && x.arm === d));
+  const warnMax = Math.max(1, ...DIRS.map((d) => k.byDir[d].aiWarn.total));
+  return (
+    <>
+      {!slipDirs.length ? (
+        <p className="text-[12px] text-zinc-400">미설치 (도류화 우회전 차로 없음)</p>
+      ) : (
+        <>
+          <Legend items={WARN_KINDS.map((w) => ({ label: w.label, color: w.color }))} />
+          <table className="w-full table-fixed text-[11px]">
+            <thead>
+              <tr className="text-zinc-400">
+                <th className="w-16 py-1 text-left font-normal">방향</th>
+                <th className="text-left font-normal">경고 구성</th>
+                {WARN_KINDS.map((w) => (
+                  <th key={w.key} className="w-14 text-right font-normal">
+                    {w.short}
+                  </th>
+                ))}
+                <th className="w-12 text-right font-normal">합계</th>
+              </tr>
+            </thead>
+            <tbody className="tabular-nums">
+              {DIRS.map((d) => {
+                const w = k.byDir[d].aiWarn;
+                const has = slipDirs.includes(d);
+                return (
+                  <tr key={d} className="border-t border-zinc-800/70">
+                    <td className="py-1.5 text-zinc-200">{DIR_LABEL[d]}쪽</td>
+                    <td className="pr-2">
+                      {has ? (
+                        <div className="flex h-3 w-full gap-[2px] overflow-hidden" style={{ width: `${(w.total / warnMax) * 100}%`, minWidth: w.total ? 4 : 0 }} title={`${DIR_LABEL[d]}쪽 경고 ${w.total}회`}>
+                          {WARN_KINDS.map((kind) => (w[kind.key] > 0 ? <div key={kind.key} style={{ flex: w[kind.key], background: kind.color }} className="h-full first:rounded-l-sm last:rounded-r-[4px]" /> : null))}
+                        </div>
+                      ) : (
+                        <span className="text-zinc-600">미설치</span>
+                      )}
+                    </td>
+                    {WARN_KINDS.map((kind) => (
+                      <td key={kind.key} className="text-right text-zinc-200">
+                        {has ? w[kind.key] : "-"}
+                      </td>
+                    ))}
+                    <td className="text-right font-semibold text-zinc-50">{has ? w.total : "-"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </>
+      )}
+    </>
+  );
+}
+
+/** 보행신호 자동연장 방향별 표 */
+function PedExtTable({ c }: { c: SimController }) {
+  useController(c);
+  const k = c.sim.kpi();
+  const cfg = c.applied;
+  const extMax = Math.max(1, ...DIRS.map((d) => k.byDir[d].pedExtTotal));
+  return (
+      <table className="w-full table-fixed text-[11px]">
+        <thead>
+          <tr className="text-zinc-400">
+            <th className="w-16 py-1 text-left font-normal">횡단보도</th>
+            <th className="w-16 text-right font-normal">설정</th>
+            <th className="w-14 text-right font-normal">연장 횟수</th>
+            <th className="w-16 text-right font-normal">연장시간</th>
+            <th className="pl-3 text-left font-normal">연장시간 비교</th>
+            <th className="w-20 text-right font-normal">
+              <span className="inline-flex justify-end">
+                <Term>잔류 보행자</Term>
+              </span>
+            </th>
+          </tr>
+        </thead>
+        <tbody className="tabular-nums">
+          {DIRS.map((d) => {
+            const s = k.byDir[d];
+            return (
+              <tr key={d} className="border-t border-zinc-800/70">
+                <td className="py-1.5 text-zinc-200">{DIR_LABEL[d]}쪽</td>
+                <td className="text-right text-zinc-400">{cfg.its.pedExtension.extendSec[d] ? `+${cfg.its.pedExtension.extendSec[d]}초` : "미적용"}</td>
+                <td className="text-right text-zinc-100">{s.pedExtCount}</td>
+                <td className="text-right text-zinc-100">{fmt(s.pedExtTotal, 0)}초</td>
+                <td className="pl-3">
+                  <Bar value={s.pedExtTotal} max={extMax} color="#22d3ee" />
+                </td>
+                <td className="text-right text-zinc-100">{s.pedStranded}명</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+  );
+}
+
+function OffNotice({ on, name }: { on: boolean; name: string }) {
+  if (on) return null;
+  return <p className="rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-[12px] text-zinc-400">{name} 꺼짐 · 간편 조정 › 시스템에서 켜면 집계</p>;
+}
+
+/** 시스템 작동 기록 (최근 순, 최대 60건) */
+function LogList({ c, kinds, empty }: { c: SimController; kinds: EventKind[]; empty: string }) {
+  useController(c);
+  const list = c.sim.events.filter((e) => kinds.includes(e.kind)).slice(-60).reverse();
+  if (!list.length) return <p className="text-[12px] text-zinc-400">{empty}</p>;
+  return (
+    <ul className="max-h-[260px] overflow-y-auto text-[11px]">
+      {list.map((e, i) => (
+        <li key={i} className="flex gap-3 border-t border-zinc-800/70 py-1">
+          <span className="w-12 shrink-0 tabular-nums text-zinc-500">{fmtTime(e.t)}</span>
+          <span className="text-zinc-200">{e.msg}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PedExtTab({ c, xl }: { c: SimController; xl: Xl }) {
+  useController(c);
+  const sim = c.sim;
+  const k = sim.kpi();
+  const cfg = c.applied.its.pedExtension;
+  const series = sim.series;
+  return (
+    <>
+      <OffNotice on={cfg.enabled} name="보행신호 자동연장" />
+      <div className="grid grid-cols-3 gap-2 xl:grid-cols-6">
+        <Tile label="연장 횟수" value={fmt(k.pedExtCount, 0)} unit="회" />
+        <Tile label="총 연장시간" value={fmt(k.pedExtTotal, 0)} unit="초" />
+        <Tile label="평균 연장시간" value={k.pedExtCount ? fmt(k.pedExtTotal / k.pedExtCount, 1) : "-"} unit="초/회" />
+        <Tile label="잔류 보행자" value={fmt(k.pedStranded, 0)} unit="명" />
+        <Tile label="횡단 완료율" value={fmt(k.pedCompletion, 1)} unit="%" />
+        <Tile label="보행 대기시간" value={fmt(k.pedAvgWait, 1)} unit="초" />
+      </div>
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <Card title="누적 연장 횟수" sub="집계 구간" onExport={xl("pedExtSeries")}>
+          <LineChart title="누적 연장 횟수" unit="회" height={150} xLabel={fmtTime} series={[{ name: "누적 연장 횟수", color: "#22d3ee", values: series.map((p) => ({ x: p.t, y: p.pedExtCount })) }]} />
+        </Card>
+        <Card title={<Term>보행 대기시간</Term>} onExport={xl("pedExtSeries")}>
+          <LineChart title="보행 대기시간" unit="초" height={150} xLabel={fmtTime} yDigits={1} series={[{ name: "보행 대기시간", color: SERIES_COLORS[2], values: series.map((p) => ({ x: p.t, y: p.pedWait })) }]} />
+        </Card>
+      </div>
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <Card title="방향별 연장" sub={`설정 연장시간 기준`} onExport={xl("pedExt")}>
+          <PedExtTable c={c} />
+        </Card>
+        <Card title="방향별 보행자" sub="횡단보도 방향 기준" onExport={xl("pedDir")}>
+          <DirTable
+            k={k}
+            rows={[
+              { label: "도착 보행자", unit: "명", get: (s) => s.pedArrived, tip: "해당 방향 횡단보도에 도착한 보행자 수" },
+              { label: "횡단 완료", unit: "명", get: (s) => s.pedCompleted, tip: "반대편까지 건넌 보행자 수" },
+              { label: "보행 대기시간", unit: "초", get: (s) => s.pedAvgWait, digits: 1 },
+              { label: "잔류 보행자", unit: "명", get: (s) => s.pedStranded },
+            ]}
+          />
+        </Card>
+      </div>
+      <Card title="작동 기록" sub="최근 60건" onExport={xl("pedExtLog")}>
+        <LogList c={c} kinds={["ped_ext_start", "ped_ext_end", "ped_ext_fail"]} empty="작동 기록 없음" />
+      </Card>
+    </>
+  );
+}
+
+function AiTab({ c, xl }: { c: SimController; xl: Xl }) {
+  useController(c);
+  const sim = c.sim;
+  const k = sim.kpi();
+  const cfg = c.applied.its.aiCrosswalk;
+  const series = sim.series;
+  const sum = (key: (typeof WARN_KINDS)[number]["key"]) => DIRS.reduce((a, d) => a + k.byDir[d].aiWarn[key], 0);
+  return (
+    <>
+      <OffNotice on={cfg.enabled} name="AI 횡단보도" />
+      <div className="grid grid-cols-3 gap-2 xl:grid-cols-9">
+        <Tile label="경고 합계" value={fmt(k.aiWarnCount, 0)} unit="회" />
+        {WARN_KINDS.map((w) => (
+          <Tile key={w.key} label={w.short} value={fmt(sum(w.key), 0)} unit="회" accent={w.color} />
+        ))}
+        <Tile label="AI 차량 검지" value={fmt(k.aiVehDetect, 0)} unit="대" />
+        <Tile label="AI 보행자 검지" value={fmt(k.aiPedDetect, 0)} unit="명" />
+        <Tile label="도류화 접근속도" value={fmt(k.slipApproachSpeed, 1)} unit="km/h" sub={`과속 기준 ${cfg.speedLimit}km/h`} />
+        <Tile label="도류화 구역 위험도" value={fmt(k.slipZoneRisk, 1)} unit="점" />
+      </div>
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <Card title="누적 경고 횟수" sub="집계 구간" onExport={xl("aiSeries")}>
+          <LineChart title="누적 경고 횟수" unit="회" height={150} xLabel={fmtTime} series={[{ name: "누적 경고", color: "#f97316", values: series.map((p) => ({ x: p.t, y: p.aiWarn })) }]} />
+        </Card>
+        <Card title={<Term>가상 위험도</Term>} sub="누적" onExport={xl("aiSeries")}>
+          <LineChart title="가상 위험도" unit="점" height={150} xLabel={fmtTime} yDigits={1} series={[{ name: "가상 위험도", color: SERIES_COLORS[1], values: series.map((p) => ({ x: p.t, y: p.risk })) }]} />
+        </Card>
+      </div>
+      <Card title="방향별 경고" sub="교통섬 횡단보도 기준" onExport={xl("aiWarn")}>
+        <AiWarnTable c={c} />
+      </Card>
+      <Card title="경고 기록" sub="최근 60건" onExport={xl("aiLog")}>
+        <LogList c={c} kinds={["ai_warn"]} empty="경고 기록 없음" />
+      </Card>
+    </>
+  );
+}
+
+function SmartTab({ c, xl }: { c: SimController; xl: Xl }) {
+  useController(c);
+  const sim = c.sim;
+  const k = sim.kpi();
+  const cfg = c.applied.its.smart;
+  const warm = sim.t < c.applied.run.warmup;
+  const grade = serviceGrade(k.avgWaitTime);
+  const series = sim.series;
+  return (
+    <>
+      <OffNotice on={cfg.enabled} name="스마트교차로" />
+      <p className="text-[11px] text-zinc-500">
+        설정: 대기행렬 기준 {cfg.queueThreshold}대 · 연장 단위 {cfg.stepSec}초 · 녹색시간 {cfg.minGreen}~{cfg.maxGreen}초 · 조기 종료 {cfg.gapOut ? "사용" : "미사용"}
+      </p>
+      <div className="grid grid-cols-4 gap-2 xl:grid-cols-8">
+        <Tile label="녹색시간 조정" value={fmt(k.smartAdjustCount, 0)} unit="회" />
+        <Tile label="녹색 연장" value={fmt(k.smartExtendCount, 0)} unit="회" />
+        <Tile label="조기 종료" value={fmt(k.smartGapOutCount, 0)} unit="회" />
+        <Tile label="서비스 수준(LOS)" value={warm ? "-" : grade.grade} sub={warm ? "집계 전" : grade.label} accent={warm ? undefined : grade.color} />
+        <Tile label="평균 정지지체" value={fmt(k.avgWaitTime, 1)} unit="초/대" />
+        <Tile label="평균 대기행렬" value={fmt(k.avgQueue, 1)} unit="대" />
+        <Tile label="최대 대기행렬" value={fmt(k.maxQueue, 0)} unit="대" />
+        <Tile label="처리교통량" value={fmt(k.throughput, 0)} unit="대/시" />
+      </div>
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <Card title="누적 녹색시간 조정" sub="집계 구간" onExport={xl("smartSeries")}>
+          <LineChart
+            title="누적 녹색시간 조정"
+            unit="회"
+            height={150}
+            xLabel={fmtTime}
+            series={[
+              { name: "녹색 연장", color: SERIES_COLORS[0], values: series.map((p) => ({ x: p.t, y: p.smartExtend })) },
+              { name: "조기 종료", color: SERIES_COLORS[1], values: series.map((p) => ({ x: p.t, y: p.smartGapOut })) },
+            ]}
+          />
+        </Card>
+        <Card title={<Term>방향별 대기행렬</Term>} sub="1초 간격" onExport={xl("smartSeries")}>
+          <LineChart title="대기행렬" unit="대" height={150} xLabel={fmtTime} series={DIRS.map((d) => ({ name: `${DIR_LABEL[d]}쪽`, color: DIR_COLOR[d], values: series.map((p) => ({ x: p.t, y: p.queueByDir[d] })) }))} />
+        </Card>
+      </div>
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <Card title="방향별 차량" sub="진입 방향 기준" onExport={xl("vehDir")}>
+          <DirTable
+            k={k}
+            rows={[
+              { label: "유입교통량", unit: "대/시", get: (s) => s.inflow },
+              { label: "처리교통량", unit: "대/시", get: (s) => s.throughput },
+              { label: "평균 정지지체", unit: "초/대", get: (s) => s.avgWait, digits: 1 },
+              { label: "최대 대기행렬", unit: "대", get: (s) => s.maxQueue },
+            ]}
+          />
+        </Card>
+        <Card title="조정 기록" sub="최근 60건" onExport={xl("smartLog")}>
+          <LogList c={c} kinds={["smart_adjust"]} empty="조정 기록 없음" />
+        </Card>
+      </div>
+    </>
   );
 }

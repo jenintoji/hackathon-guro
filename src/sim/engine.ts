@@ -139,6 +139,8 @@ export interface KPIResult {
   pedExtCount: number;
   pedExtTotal: number;
   smartAdjustCount: number;
+  smartExtendCount: number; // 녹색 연장
+  smartGapOutCount: number; // 조기 종료
   aiWarnCount: number;
   aiVehDetect: number;
   aiPedDetect: number;
@@ -216,6 +218,8 @@ export class Simulation {
     pedExtCount: 0,
     pedExtTotal: 0,
     smartAdjust: 0,
+    smartExtend: 0,
+    smartGapOut: 0,
     aiWarn: 0,
     aiVehDetect: 0,
     aiPedDetect: 0,
@@ -390,6 +394,8 @@ export class Simulation {
       pedExtCount: a.pedExtCount,
       pedExtTotal: a.pedExtTotal,
       smartAdjustCount: a.smartAdjust,
+      smartExtendCount: a.smartExtend,
+      smartGapOutCount: a.smartGapOut,
       aiWarnCount: a.aiWarn,
       aiVehDetect: a.aiVehDetect,
       aiPedDetect: a.aiPedDetect,
@@ -568,7 +574,7 @@ export class Simulation {
     ) {
       const before = this.greenEnd;
       this.greenEnd += sm.stepSec;
-      this.countSmart();
+      this.countSmart("extend");
       this.log("smart_adjust", `${ph.name} 녹색 ${before.toFixed(0)}→${this.greenEnd.toFixed(0)}초 연장 (대기열 ${qServed}대 ≥ 기준 ${sm.queueThreshold}대)`);
       return;
     }
@@ -580,13 +586,16 @@ export class Simulation {
       if (servedApproaching) return;
       const before = this.greenEnd;
       this.greenEnd = this.stageT;
-      this.countSmart();
+      this.countSmart("gapout");
       this.log("smart_adjust", `${ph.name} 녹색 ${before.toFixed(0)}→${this.greenEnd.toFixed(0)}초 조기 종료 (해당 방향 수요 없음, 타 방향 대기열 ${qOther}대)`);
     }
   }
 
-  private countSmart() {
-    if (this.measuring) this.acc.smartAdjust++;
+  private countSmart(kind: "extend" | "gapout") {
+    if (!this.measuring) return;
+    this.acc.smartAdjust++;
+    if (kind === "extend") this.acc.smartExtend++;
+    else this.acc.smartGapOut++;
   }
 
   // ───────────────────────── 수요/생성 ─────────────────────────
@@ -1228,6 +1237,11 @@ export class Simulation {
       risk: this.acc.risk,
       activeVehicles: this.vehicles.length,
       activePeds: this.peds.length,
+      pedExtCount: this.acc.pedExtCount,
+      pedExtTotal: this.acc.pedExtTotal,
+      smartExtend: this.acc.smartExtend,
+      smartGapOut: this.acc.smartGapOut,
+      aiWarn: this.acc.aiWarn,
     };
     this.series.push(sample);
     // 최근 60초 창
