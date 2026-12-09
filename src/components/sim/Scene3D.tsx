@@ -120,7 +120,9 @@ function RoadNetwork({ net }: { net: Network }) {
     <group>
       {net.polygons.map((p, i) => (
         <Flat
-          key={i}
+          // 종류를 key에 넣어, 도로 재생성으로 순서가 바뀌어도 재질(텍스처 유무)을 새로 만든다.
+          // (index만 쓰면 분리대→도로로 재사용될 때 색만 흰색으로 바뀌고 텍스처가 적용되지 않아 하얗게 보임)
+          key={`${p.kind}-${i}`}
           pts={p.pts}
           color={p.kind === "median" ? "#bdbab2" : "#ffffff"}
           pbr={p.kind === "island" ? grass : p.kind === "median" ? undefined : asphalt}
