@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cloneConfig, defaultScenario, validateScenario, withoutITS } from "./config";
+import { applyDemandPreset, cloneConfig, DEMAND_PRESETS, defaultScenario, validateScenario, withoutITS } from "./config";
 import { improvement, runSync, Simulation } from "./engine";
 import { buildNetwork, turnTarget } from "./geometry";
 import { Rng } from "./rng";
@@ -153,6 +153,57 @@ describe("engine", () => {
     const b = runSync(ai).kpi();
     expect(b.slipApproachSpeed).toBeLessThan(a.slipApproachSpeed);
     expect(b.aiWarnCount).toBeGreaterThan(0);
+  });
+});
+
+describe("실시간 설정 반영", () => {
+  it("실행 중 신호 시간을 줄여도 보행 신호와 상충 차량 녹색이 겹치지 않는다", () => {
+    const sim = new Simulation(short(600));
+    let k = 0;
+    while (!sim.finished) {
+      sim.step();
+      // 몇 초마다 신호 시간을 바꿔 가며 진행 중 단계에도 반영되게 함
+      if (++k % 73 === 0) {
+        const c = cloneConfig(sim.cfg);
+        const g = 25 + (k % 4) * 5;
+        c.signal.nsGreen = g;
+        c.signal.ewGreen = g;
+        c.signal.pedGreen = 10 + (k % 3) * 2;
+        expect(validateScenario(c)).toEqual([]);
+        sim.updateConfig(c);
+      }
+      for (const cw of sim.net.crosswalks.filter((x) => x.signalized)) {
+        if (sim.pedSignal(cw.id) === "STOP") continue;
+        expect(sim.vehicleSignal(cw.arm, "T")).toBe("R");
+      }
+      const info = sim.signalInfo();
+      if (info.stage === "G") expect(info.greenEnd).toBeGreaterThanOrEqual(info.pedFlashEnd - 1e-9);
+    }
+    expect(sim.liveChanges.length).toBeGreaterThan(0);
+  });
+
+  it("실행 중 교통량을 늘리면 그 이후 유입이 늘어난다", () => {
+    const c = short(600);
+    applyDemandPreset(c, "normal");
+    const a = new Simulation(c);
+    const b = new Simulation(cloneConfig(c));
+    a.runUntil(300);
+    b.runUntil(300);
+    const peak = cloneConfig(c);
+    applyDemandPreset(peak, "morning");
+    b.updateConfig(peak);
+    a.runUntil(600);
+    b.runUntil(600);
+    expect(b.kpi().inflow).toBeGreaterThan(a.kpi().inflow * 1.3);
+  });
+
+  it("출근 시간 프리셋은 평상시보다 교통량이 확연히 많다", () => {
+    const total = (id: "normal" | "morning" | "evening") => Object.values(DEMAND_PRESETS[id].veh).reduce((s, v) => s + v, 0);
+    expect(total("morning")).toBeGreaterThan(total("normal") * 2);
+    expect(total("evening")).toBeGreaterThan(total("normal") * 2);
+    const c = defaultScenario();
+    applyDemandPreset(c, "evening");
+    expect(validateScenario(c)).toEqual([]);
   });
 });
 

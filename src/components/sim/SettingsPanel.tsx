@@ -1,5 +1,6 @@
 "use client";
 
+import { applyDemandPreset, DEMAND_PRESETS, matchDemandPreset, type DemandPresetId } from "@/sim/config";
 import { DIRS, DIR_LABEL, type Dir, type ScenarioConfig } from "@/sim/types";
 import { type SimController, useController } from "./controller";
 import { Advanced, Help, NumberField, Section, Segmented, Toggle } from "./ui";
@@ -59,30 +60,36 @@ export function RoadSettings({ c }: { c: SimController }) {
 
 // ───────── 교통량 ─────────
 
-const PRESETS = {
-  low: { label: "한산", veh: { N: 350, E: 250, S: 350, W: 250 }, ped: { N: 60, E: 120, S: 60, W: 60 } },
-  mid: { label: "보통", veh: { N: 550, E: 400, S: 550, W: 400 }, ped: { N: 100, E: 240, S: 100, W: 100 } },
-  peak: { label: "출근시간", veh: { N: 700, E: 500, S: 750, W: 500 }, ped: { N: 120, E: 360, S: 150, W: 120 } },
-} as const;
+const PRESET_IDS = Object.keys(DEMAND_PRESETS) as DemandPresetId[];
+const presetTotal = (k: DemandPresetId) => DIRS.reduce((s, d) => s + DEMAND_PRESETS[k].veh[d], 0);
 
 export function TrafficSettings({ c }: { c: SimController }) {
   const { d, up, err } = useDraft(c);
-  const current = (Object.keys(PRESETS) as (keyof typeof PRESETS)[]).find((k) => DIRS.every((dir) => PRESETS[k].veh[dir] === d.demand.vehiclesPerHour[dir])) ?? null;
+  const current = matchDemandPreset(d);
+  const max = Math.max(...PRESET_IDS.map(presetTotal));
   return (
     <>
-      <Section title="교통량 빠르게 고르기">
-        <Segmented
-          label="교통량 수준"
-          options={(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((k) => ({ id: k, label: PRESETS[k].label }))}
-          value={current}
-          onChange={(k) =>
-            up((x) => {
-              x.demand.vehiclesPerHour = { ...PRESETS[k].veh };
-              x.demand.pedsPerHour = { ...PRESETS[k].ped };
-            })
-          }
-        />
-        <Help>아래에서 방향별로 직접 바꿀 수도 있어요.</Help>
+      <Section title="시간대 고르기">
+        <Segmented label="시간대별 교통량" options={PRESET_IDS.map((k) => ({ id: k, label: DEMAND_PRESETS[k].label }))} value={current} onChange={(k) => up((x) => applyDemandPreset(x, k))} />
+        <div className="flex flex-col gap-1.5">
+          {PRESET_IDS.map((k) => {
+            const total = presetTotal(k);
+            return (
+              <div key={k} className={`text-[11px] ${current === k ? "text-zinc-100" : "text-zinc-500"}`}>
+                <div className="flex justify-between">
+                  <span>
+                    {DEMAND_PRESETS[k].label} · {DEMAND_PRESETS[k].desc}
+                  </span>
+                  <span className="tabular-nums">{total.toLocaleString()}대/시</span>
+                </div>
+                <div className="mt-0.5 h-1.5 overflow-hidden rounded bg-zinc-800" aria-hidden>
+                  <div className={`h-full rounded ${current === k ? "bg-sky-500" : "bg-zinc-600"}`} style={{ width: `${(total / max) * 100}%` }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <Help>누르는 즉시 화면의 차량·보행자 수가 바뀌어요. 아래에서 방향별로 직접 바꿀 수도 있어요.</Help>
       </Section>
       <Section title="1시간에 들어오는 차량 수">
         {DIRS.map((dir) => (

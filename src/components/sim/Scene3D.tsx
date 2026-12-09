@@ -1,17 +1,20 @@
 "use client";
 
-import { Html, Line, OrbitControls } from "@react-three/drei";
-import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
+import { Line, OrbitControls } from "@react-three/drei";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Bloom, EffectComposer } from "@react-three/postprocessing";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { VEHICLE_SPECS } from "@/sim/config";
 import { CROSSWALK_WIDTH, OUT_DIR, IN_DIR, rightOf, dist } from "@/sim/geometry";
 import { DIRS, type Dir, type Network, type SimEvent, type Vec2 } from "@/sim/types";
+import { CityNight, NightSky } from "./CityNight";
 import type { SimController } from "./controller";
-import { LedBoard } from "./LedBoard";
 import { SERIES_COLORS } from "./LineChart";
-import { CityDecor, FlowArrows } from "./SceneDecor";
+import { FlowArrows } from "./SceneDecor";
+import { AICrosswalkEquipment, CrosswalkFurniture, PedSignals, SignalPoles } from "./Structures";
+import { glowTexture } from "./textures";
 
 export interface ViewOptions {
   showPaths: boolean;
@@ -20,12 +23,14 @@ export interface ViewOptions {
   showQueue: boolean;
   showRisk: boolean;
   showFlow: boolean;
+  /** 야경 빛 번짐 효과 (저사양 PC에서는 끄기) */
+  glow: boolean;
 }
 
 export type Selection = { kind: "vehicle"; id: number } | { kind: "ped"; id: number } | { kind: "signal"; dir: Dir } | null;
 
 export interface CameraApi {
-  preset: (name: "default" | "top" | Dir | "slip") => void;
+  preset: (name: "default" | "top" | Dir | "slip" | "driver" | "ai") => void;
 }
 
 const Y = 0.02;
@@ -54,7 +59,8 @@ function Strip({ a, b, width, color, y = Y + 0.01 }: { a: Vec2; b: Vec2; width: 
   return (
     <mesh position={[(a.x + b.x) / 2, y, (a.y + b.y) / 2]} rotation={[-Math.PI / 2, 0, -ang]}>
       <planeGeometry args={[len, width]} />
-      <meshStandardMaterial color={color} />
+      {/* 야간 반사 도료 느낌: 약한 자체발광 */}
+      <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.18} />
     </mesh>
   );
 }
@@ -99,7 +105,7 @@ function RoadNetwork({ net }: { net: Network }) {
         <Flat
           key={i}
           pts={p.pts}
-          color={p.kind === "island" ? "#6f8f55" : p.kind === "median" ? "#a8a29e" : "#38383c"}
+          color={p.kind === "island" ? "#3d5a36" : p.kind === "median" ? "#5b5b62" : "#2e2f35"}
           y={p.kind === "island" ? 0.16 : p.kind === "median" ? 0.14 : p.kind === "intersection" ? 0.015 : 0.01}
         />
       ))}
@@ -113,157 +119,40 @@ function RoadNetwork({ net }: { net: Network }) {
   );
 }
 
-// ───────── 신호등 ─────────
-
-const LAMP_ON = { R: "#ff2a2a", Y: "#ffb020", G: "#22e36b" };
-
-function SignalHeads({ c, net, onSelect }: { c: SimController; net: Network; onSelect: (s: Selection) => void }) {
-  const lamps = useRef<Record<string, THREE.MeshStandardMaterial[]>>({});
-  const pedLamps = useRef<Record<string, THREE.MeshStandardMaterial[][]>>({});
-
-  useFrame(({ clock }) => {
-    const sim = c.sim;
-    for (const d of DIRS) {
-      const m = lamps.current[d];
-      if (!m) continue;
-      const s = sim.headSignal(d);
-      const on = [s.T === "R" && s.L === "R", s.T === "Y" || s.L === "Y", s.L === "G", s.T === "G"];
-      const colors = [LAMP_ON.R, LAMP_ON.Y, LAMP_ON.G, LAMP_ON.G];
-      m.forEach((mat, i) => {
-        mat.emissive.set(on[i] ? colors[i] : "#000000");
-        mat.color.set(on[i] ? colors[i] : "#202020");
-      });
-    }
-    const blink = Math.floor(clock.elapsedTime * 2) % 2 === 0;
-    for (const cw of net.crosswalks) {
-      const heads = pedLamps.current[cw.id];
-      if (!heads) continue;
-      const sig = sim.pedSignal(cw.id);
-      for (const [red, green] of heads) {
-        const g = sig === "WALK" || (sig === "FLASH" && blink);
-        red.emissive.set(sig === "STOP" ? LAMP_ON.R : "#000");
-        red.color.set(sig === "STOP" ? LAMP_ON.R : "#202020");
-        green.emissive.set(g ? LAMP_ON.G : "#000");
-        green.color.set(g ? LAMP_ON.G : "#202020");
-      }
-    }
-  });
-
-  return (
-    <group>
-      {net.signalHeads.map(({ dir, pos }) => {
-        const out = OUT_DIR[dir];
-        const rotY = Math.atan2(out.x, out.y);
-        return (
-          <group
-            key={dir}
-            position={[pos.x, 0, pos.y]}
-            onClick={(e: ThreeEvent<MouseEvent>) => {
-              e.stopPropagation();
-              onSelect({ kind: "signal", dir });
-            }}
-          >
-            <mesh position={[0, 2.8, 0]}>
-              <cylinderGeometry args={[0.12, 0.15, 5.6, 8]} />
-              <meshStandardMaterial color="#9ca3af" />
-            </mesh>
-            <group position={[0, 5.4, 0]} rotation={[0, rotY, 0]}>
-              <mesh>
-                <boxGeometry args={[2.6, 0.75, 0.45]} />
-                <meshStandardMaterial color="#111" />
-              </mesh>
-              {[0, 1, 2, 3].map((i) => (
-                <mesh key={i} position={[-0.95 + i * 0.63, 0, 0.24]}>
-                  <circleGeometry args={[0.24, 20]} />
-                  <meshStandardMaterial
-                    ref={(m) => {
-                      if (!m) return;
-                      lamps.current[dir] ??= [];
-                      lamps.current[dir][i] = m;
-                    }}
-                    color="#202020"
-                    emissiveIntensity={2.2}
-                  />
-                </mesh>
-              ))}
-              {/* 좌회전 화살표 표시 */}
-              <mesh position={[0.31, 0, 0.25]} rotation={[0, 0, Math.PI / 2]}>
-                <coneGeometry args={[0.11, 0.18, 3]} />
-                <meshBasicMaterial color="#0a0a0a" />
-              </mesh>
-            </group>
-          </group>
-        );
-      })}
-      {net.pedHeads.map(({ crosswalkId, pos }, k) => {
-        const cw = net.crosswalks.find((x) => x.id === crosswalkId)!;
-        const isA = dist(pos, cw.a) < dist(pos, cw.b);
-        const faceTo = isA ? cw.b : cw.a;
-        const rotY = Math.atan2(faceTo.x - pos.x, faceTo.y - pos.y);
-        return (
-          <group key={k} position={[pos.x, 0, pos.y]}>
-            <mesh position={[0, 1.4, 0]}>
-              <cylinderGeometry args={[0.07, 0.09, 2.8, 6]} />
-              <meshStandardMaterial color="#9ca3af" />
-            </mesh>
-            <group position={[0, 2.7, 0]} rotation={[0, rotY, 0]}>
-              <mesh>
-                <boxGeometry args={[0.45, 0.9, 0.3]} />
-                <meshStandardMaterial color="#111" />
-              </mesh>
-              {[0.2, -0.2].map((yy, i) => (
-                <mesh key={i} position={[0, yy, 0.16]}>
-                  <planeGeometry args={[0.32, 0.32]} />
-                  <meshStandardMaterial
-                    ref={(m) => {
-                      if (!m) return;
-                      pedLamps.current[crosswalkId] ??= [];
-                      const idx = isA ? 0 : 1;
-                      pedLamps.current[crosswalkId][idx] ??= [] as unknown as THREE.MeshStandardMaterial[];
-                      pedLamps.current[crosswalkId][idx][i] = m;
-                    }}
-                    color="#202020"
-                    emissiveIntensity={2}
-                  />
-                </mesh>
-              ))}
-            </group>
-          </group>
-        );
-      })}
-    </group>
-  );
-}
-
 // ───────── 차량 / 보행자 (명령형 풀) ─────────
 
 const vehGeo = new THREE.BoxGeometry(1, 1, 1);
-const cabinMat = new THREE.MeshStandardMaterial({ color: "#1f2937", metalness: 0.3, roughness: 0.4 });
-const brakeMat = new THREE.MeshStandardMaterial({ color: "#ff3030", emissive: "#ff2020", emissiveIntensity: 2 });
-const tailMat = new THREE.MeshStandardMaterial({ color: "#5a1010" });
+const cabinMat = new THREE.MeshStandardMaterial({ color: "#0e141d", metalness: 0.6, roughness: 0.2 });
+// 야간 조명: 전조등(흰색), 미등(어두운 빨강) / 제동등(밝은 빨강)
+const headMat = new THREE.MeshBasicMaterial({ color: "#fff6dc", toneMapped: false });
+const brakeMat = new THREE.MeshBasicMaterial({ color: "#ff2a1a", toneMapped: false });
+const tailMat = new THREE.MeshBasicMaterial({ color: "#8a0d0d", toneMapped: false });
+const beamMat = new THREE.MeshBasicMaterial({ map: null, color: "#ffe7b3", transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+const busWinMat = new THREE.MeshStandardMaterial({ color: "#1a1a1a", emissive: "#ffe1a0", emissiveIntensity: 0.7 });
+const CAR_COLORS = ["#e5e7eb", "#9ca3af", "#111827", "#1e3a8a", "#b91c1c", "#3b82f6", "#f1f5f9", "#4b5563"];
+const carMats = CAR_COLORS.map((c) => new THREE.MeshStandardMaterial({ color: c, metalness: 0.45, roughness: 0.35 }));
 const bodyMats = {
-  car: new THREE.MeshStandardMaterial({ color: VEHICLE_SPECS.car.color, metalness: 0.2, roughness: 0.5 }),
-  bus: new THREE.MeshStandardMaterial({ color: VEHICLE_SPECS.bus.color, roughness: 0.6 }),
-  truck: new THREE.MeshStandardMaterial({ color: VEHICLE_SPECS.truck.color, roughness: 0.6 }),
+  bus: new THREE.MeshStandardMaterial({ color: "#2e9d4f", roughness: 0.5 }),
+  truck: new THREE.MeshStandardMaterial({ color: "#d7a12a", roughness: 0.6 }),
 };
+void VEHICLE_SPECS.car.color;
 const pedBodyGeo = new THREE.CylinderGeometry(0.22, 0.26, 1.2, 8);
 const pedHeadGeo = new THREE.SphereGeometry(0.2, 10, 8);
 const pedMats = {
-  waiting: new THREE.MeshStandardMaterial({ color: "#e2e8f0" }),
-  crossing: new THREE.MeshStandardMaterial({ color: "#38bdf8" }),
-  slow: new THREE.MeshStandardMaterial({ color: "#c084fc" }),
-  stranded: new THREE.MeshStandardMaterial({ color: "#ef4444", emissive: "#7f1d1d" }),
+  waiting: new THREE.MeshStandardMaterial({ color: "#e2e8f0", emissive: "#334155", emissiveIntensity: 0.4 }),
+  crossing: new THREE.MeshStandardMaterial({ color: "#38bdf8", emissive: "#0c4a6e", emissiveIntensity: 0.6 }),
+  slow: new THREE.MeshStandardMaterial({ color: "#c084fc", emissive: "#581c87", emissiveIntensity: 0.6 }),
+  stranded: new THREE.MeshStandardMaterial({ color: "#ef4444", emissive: "#b91c1c", emissiveIntensity: 1 }),
 };
 const skin = new THREE.MeshStandardMaterial({ color: "#f1c7a3" });
 
-function makeVehicle(type: keyof typeof bodyMats) {
+function makeVehicle(type: "car" | "bus" | "truck", id: number) {
   const spec = VEHICLE_SPECS[type];
   const g = new THREE.Group();
   const h = type === "car" ? 0.8 : 2.4;
-  const body = new THREE.Mesh(vehGeo, bodyMats[type]);
+  const body = new THREE.Mesh(vehGeo, type === "car" ? carMats[id % carMats.length] : bodyMats[type]);
   body.scale.set(spec.length, h, spec.width);
   body.position.set(-spec.length / 2, h / 2 + 0.3, 0);
-  body.castShadow = true;
   g.add(body);
   if (type === "car") {
     const cabin = new THREE.Mesh(vehGeo, cabinMat);
@@ -275,14 +164,39 @@ function makeVehicle(type: keyof typeof bodyMats) {
     glass.scale.set(0.1, h * 0.4, spec.width * 0.9);
     glass.position.set(-0.02, h * 0.75 + 0.3, 0);
     g.add(glass);
+    if (type === "bus") {
+      // 실내등이 켜진 측면 창
+      const win = new THREE.Mesh(vehGeo, busWinMat);
+      win.scale.set(spec.length * 0.82, h * 0.32, spec.width + 0.04);
+      win.position.set(-spec.length * 0.52, h * 0.72 + 0.3, 0);
+      g.add(win);
+    }
   }
-  const tail = new THREE.Mesh(vehGeo, tailMat);
-  tail.scale.set(0.08, 0.2, spec.width * 0.8);
-  tail.position.set(-spec.length - 0.02, 0.75, 0);
-  tail.name = "tail";
-  g.add(tail);
+  const tails: THREE.Mesh[] = [];
+  for (const s of [-1, 1]) {
+    const head = new THREE.Mesh(vehGeo, headMat);
+    head.scale.set(0.06, 0.16, 0.34);
+    head.position.set(0.01, 0.65, s * spec.width * 0.32);
+    g.add(head);
+    const tail = new THREE.Mesh(vehGeo, tailMat);
+    tail.scale.set(0.06, 0.18, 0.36);
+    tail.position.set(-spec.length - 0.01, 0.75, s * spec.width * 0.34);
+    g.add(tail);
+    tails.push(tail);
+  }
+  // 전조등이 비추는 노면
+  if (!beamMat.map) {
+    beamMat.map = glowTexture();
+    beamMat.needsUpdate = true;
+  }
+  const beam = new THREE.Mesh(beamGeo, beamMat);
+  beam.position.set(4.2, 0.06, 0);
+  beam.scale.set(8, 1, spec.width * 1.5);
+  g.add(beam);
+  g.userData.tails = tails;
   return g;
 }
+const beamGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 
 function makePed() {
   const g = new THREE.Group();
@@ -318,14 +232,14 @@ function Agents({ c, selection }: { c: SimController; selection: Selection }) {
       seen.add(v.id);
       let g = veh.get(v.id);
       if (!g) {
-        g = makeVehicle(v.type);
+        g = makeVehicle(v.type, v.id);
         veh.set(v.id, g);
         vehRoot.current?.add(g);
       }
       g.position.set(v.pos.x, 0, v.pos.y);
       g.rotation.y = -v.heading;
-      const tail = g.getObjectByName("tail") as THREE.Mesh;
-      tail.material = v.braking || v.v < 0.3 ? brakeMat : tailMat;
+      const braking = v.braking || v.v < 0.3;
+      for (const t of g.userData.tails as THREE.Mesh[]) t.material = braking ? brakeMat : tailMat;
     }
     for (const [id, g] of veh) if (!seen.has(id)) {
         vehRoot.current?.remove(g);
@@ -456,65 +370,6 @@ function Zones({ c, net }: { c: SimController; net: Network }) {
   );
 }
 
-function Equipment({ c, net, showBoards }: { c: SimController; net: Network; showBoards: boolean }) {
-  const its = c.applied.its;
-  const v = c.version; // 0.5초 갱신 (전광판 상태)
-  void v;
-  return (
-    <group>
-      {its.pedExtension.enabled &&
-        net.crosswalks
-          .filter((cw) => cw.kind === "main")
-          .flatMap((cw) => [cw.a, cw.b].map((p, i) => ({ p, key: `${cw.id}-${i}` })))
-          .map(({ p, key }) => (
-            <group key={key} position={[p.x, 0, p.y]}>
-              <mesh position={[0.6, 1.8, 0.6]}>
-                <cylinderGeometry args={[0.06, 0.06, 3.6, 6]} />
-                <meshStandardMaterial color="#a1a1aa" />
-              </mesh>
-              <mesh position={[0.6, 3.6, 0.6]}>
-                <boxGeometry args={[0.35, 0.25, 0.35]} />
-                <meshStandardMaterial color="#00a888" emissive="#00a888" emissiveIntensity={0.6} />
-              </mesh>
-            </group>
-          ))}
-      {net.boards.map((b) => {
-        const st = c.sim.boards.get(b.id);
-        if (!st) return null;
-        return (
-          <group key={b.id} position={[b.pos.x, 0, b.pos.y]}>
-            <mesh position={[0, 1.6, 0]}>
-              <cylinderGeometry args={[0.1, 0.1, 3.2, 6]} />
-              <meshStandardMaterial color="#a1a1aa" />
-            </mesh>
-            <mesh position={[0, 3.6, 0]}>
-              <boxGeometry args={[0.9, 1.4, 0.2]} />
-              <meshStandardMaterial
-                color="#000"
-                emissive={st.case === "OFF" ? "#000" : st.case === 1 || st.case === 2 || st.case === "VEH_APPROACH" ? "#ff2020" : st.case === 4 || st.case === 6 ? "#22c55e" : "#facc15"}
-                emissiveIntensity={0.8}
-              />
-            </mesh>
-            {b.facing === "vehicle" && its.aiCrosswalk.enabled && (
-              <mesh position={[0.8, 4.6, 0]}>
-                <boxGeometry args={[0.4, 0.3, 0.6]} />
-                <meshStandardMaterial color="#e4e4e7" />
-              </mesh>
-            )}
-            {showBoards && its.aiCrosswalk.enabled && (
-              <Html position={[0, 6.4, 0]} center distanceFactor={60} zIndexRange={[10, 0]}>
-                <div className="pointer-events-none scale-[0.9]">
-                  <LedBoard state={st} size="sm" />
-                </div>
-              </Html>
-            )}
-          </group>
-        );
-      })}
-    </group>
-  );
-}
-
 function PathLines({ net }: { net: Network }) {
   const color = { L: SERIES_COLORS[1], T: SERIES_COLORS[0], R: SERIES_COLORS[2] };
   return (
@@ -536,10 +391,29 @@ function CameraRig({ apiRef, net }: { apiRef: React.MutableRefObject<CameraApi |
         let tgt: [number, number, number] = [0, 0, 0];
         if (name === "top") pos = [0, 210, 0.01];
         else if (name === "slip") {
+          // 교차로 안쪽 위에서 교통섬 모서리를 바라봄 (건물에 가리지 않게)
           const cw = net.crosswalks.find((c) => c.kind === "slip");
           if (cw) {
-            tgt = [cw.a.x, 0, cw.a.y];
-            pos = [cw.a.x * 2.4 + 10, 32, cw.a.y * 2.4 + 10];
+            const m = { x: (cw.a.x + cw.b.x) / 2, y: (cw.a.y + cw.b.y) / 2 };
+            const L = Math.hypot(m.x, m.y) || 1;
+            tgt = [m.x, 2, m.y];
+            pos = [m.x - (m.x / L) * 34, 24, m.y - (m.y / L) * 34];
+          }
+        } else if (name === "driver") {
+          // 남쪽 접근로 직진 차로, 정지선 40m 앞 운전자 눈높이(약간 위)
+          const lanes = net.inLanes.S;
+          const lane = lanes[Math.min(1, lanes.length - 1)];
+          const stop = lane.center[1];
+          const back = OUT_DIR.S;
+          pos = [stop.x + back.x * 30, 3.0, stop.y + back.y * 30];
+          tgt = [stop.x - back.x * 22, 5.0, stop.y - back.y * 22];
+        } else if (name === "ai") {
+          // 교통섬 우회전로로 다가오는 차량에서 차량용 전광판을 바라봄
+          const b = net.boards.find((x) => x.facing === "vehicle");
+          if (b) {
+            const m = b.mounts[0];
+            tgt = [m.pos.x, m.height - 0.6, m.pos.y];
+            pos = [m.pos.x + m.face.x * 16 - m.face.y * 3, 3.2, m.pos.y + m.face.y * 16 + m.face.x * 3];
           }
         } else if (name !== "default") {
           const o = OUT_DIR[name];
@@ -604,25 +478,35 @@ export default function Scene3D({
 }) {
   const net = c.sim.net;
   return (
-    <Canvas shadows camera={{ position: [50, 58, 64], fov: 45, near: 0.5, far: 2000 }} dpr={[1, 2]} gl={{ antialias: true }}>
-      <color attach="background" args={["#a9bccf"]} />
-      <fog attach="fog" args={["#a9bccf", 240, 560]} />
-      <hemisphereLight args={["#eaf2ff", "#6b6256", 1.1]} />
-      <ambientLight intensity={0.25} />
-      <directionalLight position={[80, 140, 50]} intensity={2.2} castShadow shadow-mapSize={[2048, 2048]} shadow-camera-left={-150} shadow-camera-right={150} shadow-camera-top={150} shadow-camera-bottom={-150} />
-      <CityDecor c={c} />
+    <Canvas camera={{ position: [50, 58, 64], fov: 45, near: 0.5, far: 2500 }} dpr={[1, 2]} gl={{ antialias: true }}>
+      {/* 야간 도심 조명: 어두운 남색 하늘 + 은은한 달빛 + 가로등/창문 발광 */}
+      <color attach="background" args={["#0b0c14"]} />
+      <fog attach="fog" args={["#1a1738", 260, 820]} />
+      <NightSky />
+      <hemisphereLight args={["#5a6cb0", "#16161c", 0.9]} />
+      <ambientLight color="#8d98c8" intensity={0.55} />
+      <directionalLight position={[-60, 120, -40]} color="#b9c6ff" intensity={0.9} />
+      <directionalLight position={[40, 60, 80]} color="#ffcf9a" intensity={0.35} />
+      <CityNight c={c} />
       <RoadNetwork net={net} />
-      <SignalHeads c={c} net={net} onSelect={onSelect} />
+      <CrosswalkFurniture net={net} />
+      <SignalPoles c={c} net={net} onSelect={onSelect} />
+      <PedSignals c={c} net={net} />
+      <AICrosswalkEquipment c={c} net={net} showBoards={view.showBoards} />
       <Agents c={c} selection={selection} />
       {view.showQueue && <QueueOverlay c={c} net={net} />}
       {view.showRisk && <RiskMarkers c={c} />}
       {view.showZones && <Zones c={c} net={net} />}
       {view.showPaths && <PathLines net={net} />}
       {view.showFlow && <FlowArrows c={c} />}
-      <Equipment c={c} net={net} showBoards={view.showBoards} />
       <Picker c={c} onSelect={onSelect} />
       <OrbitControls makeDefault maxPolarAngle={Math.PI / 2.15} minDistance={10} maxDistance={400} />
       <CameraRig apiRef={cameraApi} net={net} />
+      {view.glow && (
+        <EffectComposer multisampling={0}>
+          <Bloom mipmapBlur intensity={0.75} luminanceThreshold={0.72} luminanceSmoothing={0.2} />
+        </EffectComposer>
+      )}
     </Canvas>
   );
 }

@@ -7,6 +7,7 @@ import {
   type Network,
   type Path,
   type Polygon,
+  type SignalPole,
   type Turn,
   type Vec2,
 } from "./types";
@@ -172,6 +173,7 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
   const polygons: Polygon[] = [];
   const marks: LaneMark[] = [];
   const boards: Network["boards"] = [];
+  const aiPoles: Network["aiPoles"] = [];
   const detectZones: Network["detectZones"] = [];
 
   for (const d of DIRS) {
@@ -245,9 +247,25 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
               signalized: false,
             };
             crosswalks.push(cw);
-            const back = pointAt({ points: pts, cum }, (turnStartS + turnEndS) / 2 - 14);
-            boards.push({ id: `board-veh-${d}`, crosswalkId: cw.id, pos: add(back.pos, mul(rightOf(v2(Math.cos(back.heading), Math.sin(back.heading))), w / 2 + 1.2)), facing: "vehicle" });
-            boards.push({ id: `board-ped-${d}`, crosswalkId: cw.id, pos: add(cw.a, mul(tan, -2.2)), facing: "ped" });
+            // AI 횡단보도 설치 위치 (실제 설치 사례 기준)
+            // - 교통섬 쪽 지주: 차량용 세로형 전광판(접근 차량을 향함) + 검지 카메라 + 보행자용 전광판
+            // - 보도 모서리 지주: 보행자용 전광판 + 보행자 검지 카메라
+            const islandPole = add(cw.b, add(mul(nrm, -1.0), mul(tan, -2.8)));
+            const walkPole = add(cw.a, add(mul(nrm, 1.0), mul(tan, -2.8)));
+            const across = norm(sub(cw.b, cw.a));
+            aiPoles.push({ crosswalkId: cw.id, pos: islandPole, camFace: mul(tan, -1), height: 6.4 });
+            aiPoles.push({ crosswalkId: cw.id, pos: walkPole, camFace: across, height: 4.2 });
+            boards.push({ id: `board-veh-${d}`, crosswalkId: cw.id, pos: islandPole, facing: "vehicle", mounts: [{ pos: islandPole, face: mul(tan, -1), height: 4.4 }] });
+            boards.push({
+              id: `board-ped-${d}`,
+              crosswalkId: cw.id,
+              pos: walkPole,
+              facing: "ped",
+              mounts: [
+                { pos: walkPole, face: across, height: 2.6 },
+                { pos: islandPole, face: mul(across, -1), height: 2.6 },
+              ],
+            });
           }
           // 슬립차로 노면 & 분리섬
           const curveOuter = curve.map((p, k) => {
@@ -328,13 +346,27 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
     marks.push({ a: at(d, stopDist, m / 2), b: at(d, stopDist, info.win), kind: "stop" });
   }
 
-  // 신호등: 진입 차량이 바라보는 교차로 건너편 우측 모서리
-  const signalHeads = DIRS.map((d) => ({ dir: d, pos: at(d, half + 0.3, arms[d].win + 1.0) }));
+  // 차량 신호: 국내 표준 배치 — 교차로 건너편(정지선 반대쪽) 우측 보도에 지주를 세우고
+  // 가로형 암을 차로 위로 뻗어 횡형 4색(적·황·녹색 좌회전 화살표·녹) 신호등을 단다.
+  const OPP: Record<Dir, Dir> = { N: "S", S: "N", E: "W", W: "E" };
+  const signalPoles: SignalPole[] = DIRS.map((d) => {
+    const o = OPP[d];
+    const baseQ = arms[o].wout + 1.6; // 운전자 기준 우측 보도 (건너편 진출로 바깥)
+    const sFar = cwNear + CROSSWALK_WIDTH + 1.2;
+    const base = at(o, sFar, -baseQ);
+    const nIn = arms[d].inLanes.length;
+    const mainQ = cfg.approaches[d].leftLane ? m / 2 + w : m / 2 + w * 0.5;
+    const heads: SignalPole["heads"] = [{ offset: baseQ - mainQ, kind: "4" }];
+    if (nIn >= 3) heads.push({ offset: baseQ - (m / 2 + w * (nIn - 0.5)), kind: "3" });
+    const armDir = mul(rightOf(IN_DIR[d]), -1);
+    return { dir: d, base, armDir, armLength: Math.max(...heads.map((h) => h.offset)) + 0.8, face: OUT_DIR[d], heads };
+  });
+  const signalHeads = signalPoles.map((p) => ({ dir: p.dir, pos: add(p.base, mul(p.armDir, p.heads[0].offset)) }));
   const pedHeads = crosswalks
     .filter((c) => c.signalized)
     .flatMap((c) => [
-      { crosswalkId: c.id, pos: add(c.a, mul(norm(sub(c.a, c.b)), 0.8)) },
-      { crosswalkId: c.id, pos: add(c.b, mul(norm(sub(c.b, c.a)), 0.8)) },
+      { crosswalkId: c.id, pos: add(c.a, mul(norm(sub(c.a, c.b)), 0.9)), face: norm(sub(c.b, c.a)) },
+      { crosswalkId: c.id, pos: add(c.b, mul(norm(sub(c.b, c.a)), 0.9)), face: norm(sub(c.a, c.b)) },
     ]);
 
   // 검지 영역
@@ -357,7 +389,7 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
     DIRS.map((d) => [d, arms[d].inLanes.map((l, i) => ({ turns: l.turns, center: [at(d, L, inQ(i)), at(d, stopDist, inQ(i))] }))]),
   ) as Network["inLanes"];
 
-  return { half, armLength: L, laneWidth: w, paths, crosswalks, marks, polygons, signalHeads, pedHeads, boards, detectZones, inLanes };
+  return { half, armLength: L, laneWidth: w, paths, crosswalks, marks, polygons, signalHeads, signalPoles, pedHeads, boards, aiPoles, detectZones, inLanes };
 }
 
 export { projectS };

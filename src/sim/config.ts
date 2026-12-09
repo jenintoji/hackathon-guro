@@ -13,7 +13,49 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   truck: { length: 9.0, width: 2.4, desiredSpeed: 45, maxAccel: 1.0, comfortDecel: 1.8, minGap: 3.0, turnSpeed: 15, color: "#f59e0b" },
 };
 
-/** 17장 데모 기준 시나리오: 편도 2차로, 남측 우회전 도류화, 횡단보도 4개, 출근시간 수요 */
+/**
+ * 교통량 프리셋 (대/시, 명/시)
+ * - 평상시: 낮 시간대 한산한 흐름 (용량 대비 약 30~40%)
+ * - 출근: 북→남(도심 방향) 집중, 전 방향 용량의 80~95% 수준
+ * - 퇴근: 남→북·서쪽 집중 (출근의 역방향)
+ */
+export const DEMAND_PRESETS = {
+  normal: {
+    label: "평상시",
+    desc: "낮 시간대, 차가 막히지 않는 수준",
+    veh: { N: 420, E: 300, S: 450, W: 280 },
+    ped: { N: 80, E: 180, S: 90, W: 80 },
+    slipPed: 80,
+  },
+  morning: {
+    label: "출근 시간",
+    desc: "아침 7~9시, 북쪽→도심 방향 차량 집중",
+    veh: { N: 1150, E: 760, S: 850, W: 650 },
+    ped: { N: 200, E: 480, S: 240, W: 180 },
+    slipPed: 220,
+  },
+  evening: {
+    label: "퇴근 시간",
+    desc: "저녁 6~8시, 남쪽·서쪽에서 나가는 차량 집중",
+    veh: { N: 820, E: 640, S: 1150, W: 780 },
+    ped: { N: 220, E: 360, S: 300, W: 320 },
+    slipPed: 260,
+  },
+} as const;
+export type DemandPresetId = keyof typeof DEMAND_PRESETS;
+
+export function applyDemandPreset(c: ScenarioConfig, id: DemandPresetId) {
+  const p = DEMAND_PRESETS[id];
+  c.demand.vehiclesPerHour = { ...p.veh };
+  c.demand.pedsPerHour = { ...p.ped };
+  c.demand.slipPedsPerHour = p.slipPed;
+}
+
+export function matchDemandPreset(c: ScenarioConfig): DemandPresetId | null {
+  return (Object.keys(DEMAND_PRESETS) as DemandPresetId[]).find((k) => DIRS.every((d) => DEMAND_PRESETS[k].veh[d] === c.demand.vehiclesPerHour[d])) ?? null;
+}
+
+/** 데모 기준 시나리오: 편도 2차로, 남측 우회전 도류화, 횡단보도 4개, 출근 시간 수요 */
 export function defaultScenario(): ScenarioConfig {
   const approach = (channelized = false) => ({
     lanes: 2,
@@ -22,7 +64,7 @@ export function defaultScenario(): ScenarioConfig {
     crosswalk: true,
     channelized,
   });
-  return {
+  const cfg: ScenarioConfig = {
     intersection: {
       laneWidth: 3.25,
       median: true,
@@ -62,8 +104,15 @@ export function defaultScenario(): ScenarioConfig {
       smart: { enabled: false, interval: 2, queueThreshold: 6, minGreen: 25, maxGreen: 55, stepSec: 3, gapOut: true },
       aiCrosswalk: { enabled: false, detectRange: 60, speedLimit: 30, ttcThreshold: 3, slowCommand: true, compliance: 85 },
     },
-    run: { seed: 20261209, duration: 900, warmup: 120, maxVehicles: 300, maxPeds: 200 },
+    run: { seed: 20261209, duration: 900, warmup: 120, maxVehicles: 400, maxPeds: 250 },
   };
+  applyDemandPreset(cfg, "morning");
+  return cfg;
+}
+
+/** 실행 중 바꾸면 처음부터 다시 시작해야 하는 설정인지 (도로 모양·시나리오 번호·준비 시간) */
+export function needsRebuild(a: ScenarioConfig, b: ScenarioConfig): boolean {
+  return structureChanged(a, b) || a.run.seed !== b.run.seed || a.run.warmup !== b.run.warmup;
 }
 
 export function cloneConfig<T>(c: T): T {

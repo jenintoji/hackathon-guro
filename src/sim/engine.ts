@@ -124,8 +124,10 @@ export interface KPIResult {
 }
 
 export class Simulation {
-  readonly cfg: ScenarioConfig;
+  cfg: ScenarioConfig;
   readonly net: Network;
+  /** 실행 도중 설정이 바뀐 시각 (결과 해석용) */
+  liveChanges: number[] = [];
   t = 0;
   vehicles: VehicleExt[] = [];
   peds: PedExt[] = [];
@@ -226,6 +228,30 @@ export class Simulation {
   }
 
   // ───────────────────────── 공개 API ─────────────────────────
+
+  /**
+   * 실행 중 설정 반영 (도로 구조·시드·준비 시간이 같을 때만 호출).
+   * 교통량·회전 비율·차종·ITS 는 다음 스텝부터, 신호 시간은 진행 중인 단계에 즉시 반영한다.
+   */
+  updateConfig(cfg: ScenarioConfig) {
+    const s = cfg.signal;
+    const greens = [s.nsGreen, s.nsLeftGreen, s.ewGreen, s.ewLeftGreen];
+    const cur = this.phase;
+    const oldGreen = cur.green;
+    this.phases.forEach((p, i) => (p.green = greens[i]));
+    this.cfg = cfg;
+    if (this.stage === "G") {
+      // 진행 중 녹색: 기본 녹색 변경분만큼 종료 시점 이동 (최소 0.5초는 유지)
+      this.greenEnd = Math.max(this.stageT + 0.5, this.greenEnd + (cur.green - oldGreen));
+      if (cur.peds.length && !this.phaseExt.active && this.stageT < this.pedFlashEnd) {
+        this.pedWalkEnd = s.pedGreen;
+        this.pedFlashEnd = s.pedGreen + s.pedFlash;
+      }
+      // 안전: 보행 신호는 평행 차량 녹색 안에서 끝나야 함
+      this.greenEnd = Math.max(this.greenEnd, this.pedFlashEnd);
+    }
+    if (this.t > 0) this.liveChanges.push(this.t);
+  }
 
   get finished() {
     return this.t >= this.cfg.run.duration - 1e-9;

@@ -36,14 +36,17 @@ const VIEW_TOGGLES = [
   ["showQueue", "막히는 구간 색칠"],
   ["showRisk", "위험 상황 표시"],
   ["showZones", "ITS 감지 영역"],
-  ["showBoards", "전광판 내용"],
+  ["showBoards", "전광판 내용 크게 보기"],
   ["showPaths", "차량 이동 경로 (상세)"],
+  ["glow", "야경 빛 번짐 효과 (느리면 끄기)"],
 ] as const;
 
 const CAMERAS = [
   ["default", "기본"],
   ["top", "위에서"],
   ["slip", "교통섬"],
+  ["driver", "운전자"],
+  ["ai", "AI 전광판"],
   ["N", "북쪽"],
   ["E", "동쪽"],
   ["S", "남쪽"],
@@ -60,7 +63,7 @@ export default function SimulatorApp() {
   const [drawer, setDrawer] = useState<DrawerId | null>(null);
   const [modal, setModal] = useState<ModalId>(null);
   const [selection, setSelection] = useState<Selection>(null);
-  const [view, setView] = useState<ViewOptions>({ showPaths: false, showZones: true, showBoards: true, showQueue: true, showRisk: true, showFlow: true });
+  const [view, setView] = useState<ViewOptions>({ showPaths: false, showZones: true, showBoards: false, showQueue: true, showRisk: true, showFlow: true, glow: true });
   const [viewMenu, setViewMenu] = useState(false);
   const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string; snapshot?: string } | null>(null);
   const camera = useRef<CameraApi | null>(null);
@@ -98,10 +101,6 @@ export default function SimulatorApp() {
     c.apply();
     setSelection(null);
     setSaveMsg(null);
-  };
-  const apply = () => {
-    if ((c.state === "running" || c.state === "paused") && !window.confirm("바뀐 설정을 적용하면 시뮬레이션이 처음부터 다시 시작됩니다. 계속할까요?")) return;
-    if (c.apply()) setSelection(null);
   };
 
   const sim = c.sim;
@@ -221,7 +220,7 @@ export default function SimulatorApp() {
                 {!drawer ? <ITSCard c={c} onDetail={() => setDrawer("its")} /> : <span />}
                 <div className="flex flex-col items-center gap-2">
                   <SignalStrip c={c} />
-                  {(c.dirty || c.errors.length > 0) && <ApplyBar c={c} onApply={apply} />}
+                  {c.errors.length > 0 ? <ErrorBar c={c} /> : c.lastChange && <LiveToast kind={c.lastChange.kind} running={c.state === "running"} />}
                 </div>
                 <SignalOpsCard c={c} />
               </div>
@@ -285,8 +284,8 @@ export default function SimulatorApp() {
         <Modal title="사용 방법" onClose={() => setModal(null)}>
           <ol className="flex list-decimal flex-col gap-1.5 pl-4 text-xs leading-relaxed text-zinc-300">
             <li>▶ 시작을 누르면 기본 데모(출근시간 교차로)가 바로 실행돼요.</li>
-            <li>왼쪽 위 카드에서 ITS 시스템을 켜고 끈 뒤 &apos;적용하기&apos;를 누르세요.</li>
-            <li>왼쪽 메뉴에서 도로 모양·교통량·신호 시간을 바꿀 수 있어요. 자세한 값은 &apos;고급 설정&apos;에 있어요.</li>
+            <li>왼쪽 위 카드에서 ITS 시스템을 켜고 끄면 실행 중에도 바로 반영돼요. AI 횡단보도를 켜면 교통섬에 전광판·카메라가 설치돼요.</li>
+            <li>왼쪽 메뉴에서 교통량(평상시·출근·퇴근)과 신호 시간을 바꾸면 화면에 바로 반영돼요. 도로 모양을 바꾸면 교차로를 새로 만들어요.</li>
             <li>3D 화면은 드래그로 회전, 오른쪽 드래그로 이동, 휠로 확대해요. 차·보행자·신호등을 클릭하면 상태가 보여요.</li>
             <li>&apos;효과 비교&apos;에서 같은 교통 상황으로 ITS를 켰을 때와 껐을 때를 비교할 수 있어요.</li>
           </ol>
@@ -299,29 +298,36 @@ export default function SimulatorApp() {
   );
 }
 
-function ApplyBar({ c, onApply }: { c: SimController; onApply: () => void }) {
+function LiveToast({ kind, running }: { kind: "live" | "rebuild"; running: boolean }) {
   return (
-    <Glass className="max-w-[460px] border-sky-700/60">
-      {c.errors.length > 0 ? (
-        <div role="alert">
-          <div className="mb-1 text-[12px] font-semibold text-red-300">설정을 확인해 주세요</div>
-          <ul className="text-[11px] text-red-300">
-            {c.errors.slice(0, 3).map((e, i) => (
-              <li key={i}>• {e.message}</li>
-            ))}
-          </ul>
-        </div>
-      ) : (
-        <div className="flex items-center gap-2">
-          <span className="text-[12px] text-zinc-200">설정이 바뀌었어요. 적용하면 처음부터 다시 실행해요.</span>
-          <Button variant="primary" onClick={onApply} className="whitespace-nowrap">
-            적용하기
-          </Button>
-          <Button onClick={() => c.setDraft(c.applied)} className="whitespace-nowrap">
-            취소
-          </Button>
-        </div>
-      )}
+    <Glass className="border-emerald-700/60">
+      <div className="flex items-center gap-2 text-[12px] text-emerald-200" role="status">
+        <span aria-hidden>✓</span>
+        {kind === "live"
+          ? running
+            ? "바뀐 설정이 지금 화면에 바로 반영됐어요"
+            : "설정이 반영됐어요. ▶ 시작을 누르면 바뀐 조건으로 움직여요"
+          : "도로 모양이 바뀌어 교차로를 새로 만들었어요"}
+      </div>
+    </Glass>
+  );
+}
+
+/** 잘못된 값이 있으면 반영하지 않고 안내 (고치는 즉시 반영됨) */
+function ErrorBar({ c }: { c: SimController }) {
+  return (
+    <Glass className="max-w-[460px] border-red-700/60">
+      <div role="alert">
+        <div className="mb-1 text-[12px] font-semibold text-red-300">설정을 확인해 주세요 · 고치면 바로 반영돼요</div>
+        <ul className="text-[11px] text-red-300">
+          {c.errors.slice(0, 3).map((e, i) => (
+            <li key={i}>• {e.message}</li>
+          ))}
+        </ul>
+        <Button onClick={() => c.setDraft(c.applied)} className="mt-1.5 whitespace-nowrap">
+          마지막으로 반영된 값으로 되돌리기
+        </Button>
+      </div>
     </Glass>
   );
 }
@@ -340,6 +346,11 @@ function KpiTable({ c }: { c: SimController }) {
       <p className="mb-2 text-[11px] text-zinc-400">
         {c.sim.t < c.applied.run.warmup ? `아직 준비 시간이라 집계 전이에요 (${fmt(c.applied.run.warmup - c.sim.t, 0)}초 남음).` : `시작 후 준비 시간 ${c.applied.run.warmup}초를 뺀 ${fmt(k.measuredTime, 0)}초 동안의 결과예요.`} · 계산 버전 {KPI_VERSION}
       </p>
+      {c.sim.liveChanges.length > 0 && (
+        <p className="mb-2 rounded border border-amber-900/60 bg-amber-950/30 px-2 py-1 text-[11px] text-amber-300">
+          실행 도중 설정을 {c.sim.liveChanges.length}번 바꿨어요 (마지막 {fmtTime(c.sim.liveChanges[c.sim.liveChanges.length - 1])}). 아래 결과에는 바뀌기 전·후가 섞여 있어요. 정확히 비교하려면 &apos;효과 비교&apos;를 쓰세요.
+        </p>
+      )}
       {groups.map(([g, title]) => (
         <table key={g} className="mb-3 w-full text-[11px]">
           <caption className="mb-1 text-left text-xs font-semibold text-zinc-200">{title}</caption>

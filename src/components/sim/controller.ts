@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { cloneConfig, defaultScenario, structureChanged, validateScenario, type ValidationError } from "@/sim/config";
+import { cloneConfig, defaultScenario, needsRebuild, structureChanged, validateScenario, type ValidationError } from "@/sim/config";
 import { Simulation } from "@/sim/engine";
 import { SIM_DT, type ScenarioConfig } from "@/sim/types";
 
@@ -53,18 +53,51 @@ export class SimController {
     return (this.state === "running" || this.state === "paused") && structureChanged(this.draft, this.applied);
   }
 
+  /** 마지막 실시간 반영 결과 (UI 안내용) */
+  lastChange: { kind: "live" | "rebuild"; at: number } | null = null;
+
   updateDraft(mut: (d: ScenarioConfig) => void) {
     const next = cloneConfig(this.draft);
     mut(next);
-    this.draft = next;
-    this.errors = validateScenario(next);
-    this.notify();
+    this.setDraft(next);
   }
 
+  /** 설정 변경 → 오류가 없으면 즉시 화면(시뮬레이션)에 반영 */
   setDraft(cfg: ScenarioConfig) {
     this.draft = cloneConfig(cfg);
     this.errors = validateScenario(this.draft);
+    if (!this.errors.length && this.dirty) this.applyLive();
     this.notify();
+  }
+
+  private changeTimer: ReturnType<typeof setTimeout> | undefined;
+  private markChange(kind: "live" | "rebuild") {
+    this.lastChange = { kind, at: performance.now() };
+    clearTimeout(this.changeTimer);
+    this.changeTimer = setTimeout(() => {
+      this.lastChange = null;
+      this.notify();
+    }, 2500);
+  }
+
+  private applyLive() {
+    const rebuild = needsRebuild(this.draft, this.applied);
+    this.applied = cloneConfig(this.draft);
+    if (!rebuild) {
+      this.sim.updateConfig(this.applied);
+      this.markChange("live");
+      return;
+    }
+    // 도로 모양·시나리오 번호가 바뀌면 새로 만들고, 실행 중이었다면 이어서 실행
+    const wasRunning = this.state === "running";
+    this.stopLoop();
+    this.sim = new Simulation(this.applied);
+    this.state = "idle";
+    if (wasRunning) {
+      this.state = "running";
+      this.startLoop();
+    }
+    this.markChange("rebuild");
   }
 
   /** 설정 적용 → 도시 재생성 & 실행 상태 초기화 */
@@ -155,6 +188,7 @@ export class SimController {
 
   dispose() {
     this.stopLoop();
+    clearTimeout(this.changeTimer);
     this.listeners.clear();
   }
 }

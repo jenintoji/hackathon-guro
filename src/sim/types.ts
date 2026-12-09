@@ -169,6 +169,15 @@ export interface Polygon {
   kind: "road" | "intersection" | "median" | "island" | "sidewalk";
 }
 
+export interface SignalPole {
+  dir: Dir; // 이 지주의 신호를 보는 진입 방향
+  base: Vec2; // 지주 위치 (보도)
+  armDir: Vec2; // 암이 뻗는 방향 (차로 위)
+  armLength: number;
+  face: Vec2; // 신호등이 바라보는 방향 (접근 차량 쪽)
+  heads: { offset: number; kind: "4" | "3" }[]; // 암 위 신호등 위치(지주로부터 거리)와 종류
+}
+
 export interface Network {
   half: number; // 교차로 반폭
   armLength: number;
@@ -177,9 +186,16 @@ export interface Network {
   crosswalks: Crosswalk[];
   marks: LaneMark[];
   polygons: Polygon[];
+  /** 차량 신호등 위치(지면 투영, 선택·지도 표시용) */
   signalHeads: { dir: Dir; pos: Vec2 }[];
-  pedHeads: { crosswalkId: string; pos: Vec2 }[];
-  boards: { id: string; crosswalkId: string; pos: Vec2; facing: "vehicle" | "ped" }[];
+  /** 차량 신호 지주(가로형 암): 진입 방향 기준 교차로 건너편 우측 모서리에 설치 */
+  signalPoles: SignalPole[];
+  /** 보행 신호등: 횡단보도 양 끝, 건너편 보행자를 향함 */
+  pedHeads: { crosswalkId: string; pos: Vec2; face: Vec2 }[];
+  /** AI 횡단보도 전광판 (엔진 상태 1개 ↔ 설치 위치 여러 곳) */
+  boards: { id: string; crosswalkId: string; pos: Vec2; facing: "vehicle" | "ped"; mounts: { pos: Vec2; face: Vec2; height: number }[] }[];
+  /** AI 횡단보도 설치 지주 (교통섬·보도 모서리) */
+  aiPoles: { crosswalkId: string; pos: Vec2; camFace: Vec2; height: number }[];
   detectZones: { id: string; kind: "smart" | "ai" | "ped"; pts: Vec2[] }[];
   inLanes: Record<Dir, { turns: Turn[]; center: Vec2[] }[]>;
 }
