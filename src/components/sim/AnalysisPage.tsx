@@ -1,8 +1,8 @@
 "use client";
 
-import { matchDemandPreset, DEMAND_PRESETS } from "@/sim/config";
-import { RISK_WEIGHTS, type DirStats, type KPIResult } from "@/sim/engine";
-import { DIRS, DIR_LABEL, KPI_VERSION, type Dir, type EventKind, type ScenarioConfig } from "@/sim/types";
+import { matchDemandPreset, DEMAND_PRESETS, WEATHER, cloneConfig } from "@/sim/config";
+import { RISK_WEIGHTS, improvement, runHeadless, type DirStats, type KPIResult } from "@/sim/engine";
+import { DIRS, DIR_LABEL, KPI_VERSION, type Dir, type EventKind, type ScenarioConfig, type Weather } from "@/sim/types";
 import type { Simulation } from "@/sim/engine";
 import { type SimController, useController } from "./controller";
 import { KPI_DEFS, RISK_LABEL, serviceGrade } from "./kpiDefs";
@@ -34,7 +34,7 @@ const SHEETS: Record<string, SheetDef> = {
     title: "핵심 지표",
     build: (sim) => {
       const k = sim.kpi();
-      return { name: "핵심 지표", rows: [["구분", "지표", "값", "단위", "정의"], ...KPI_DEFS.map((d) => [{ traffic: "차량", ped: "보행", safety: "안전(가상)", its: "시스템" }[d.group], d.label, r1(k[d.key] as number, d.digits), d.unit, d.formula] as Cell[]), ["", "서비스 수준(LOS)", serviceGrade(k.avgWaitTime).grade, "", "평균 정지지체 기준"]] };
+      return { name: "핵심 지표", rows: [["구분", "지표", "값", "단위", "정의"], ...KPI_DEFS.map((d) => [{ traffic: "차량", ped: "보행", safety: "안전(가상)", its: "시스템", weather: "날씨" }[d.group], d.label, r1(k[d.key] as number, d.digits), d.unit, d.formula] as Cell[]), ["", "서비스 수준(LOS)", serviceGrade(k.avgWaitTime).grade, "", "평균 정지지체 기준"]] };
     },
   },
   series: {
@@ -99,6 +99,34 @@ const SHEETS: Record<string, SheetDef> = {
     build: (sim) => ({ name: "스마트교차로 조정 추이", rows: [["시간(초)", "경과", "누적 녹색 연장(회)", "누적 조기 종료(회)", ...DIRS.map((d) => `대기행렬 ${DIR_LABEL[d]}(대)`)], ...sim.series.map((p) => [r1(p.t, 1), fmtTime(p.t), p.smartExtend, p.smartGapOut, ...DIRS.map((d) => p.queueByDir[d])])] }),
   },
   smartLog: { title: "스마트교차로 조정 기록", build: (sim) => logSheet(sim, "스마트교차로 조정 기록", ["smart_adjust"]) },
+  weather: {
+    title: "날씨 영향",
+    build: (sim) => {
+      const k = sim.kpi();
+      const w = WEATHER[k.weather] ?? WEATHER.clear;
+      return {
+        name: "날씨 영향",
+        rows: [
+          ["항목", "값", "단위"],
+          ["현재 날씨", w.label, ""],
+          ["날씨 적용 목표속도", r1(k.targetSpeed), "km/h"],
+          ["목표속도 감소율", r1(k.targetSpeedDrop), "%"],
+          ["평균 통행속도", r1(k.avgSpeed), "km/h"],
+          ["평균 제동거리", r1(k.avgBrakeDist), "m"],
+          ["안전거리 위반", k.gapViolations, "회"],
+          ["급감속", k.hardBrakes, "회"],
+          ["미끄러짐 위험", k.riskCounts.risk_skid ?? 0, "회"],
+          ["평균 보행속도", r1(k.pedAvgSpeed, 2), "m/s"],
+          ["가상 위험도 (날씨 가중치 적용 전)", r1(k.riskScore / k.riskWeatherFactor), "점"],
+          ["가상 위험도 (날씨 가중치 적용 후)", r1(k.riskScore), "점"],
+          ["위험도 날씨 가중치", k.riskWeatherFactor, "배"],
+          [],
+          ["날씨 계수", "목표속도", "가속", "감속", "안전거리", "보행속도", "가시거리", "위험도 가중치"],
+          ...(Object.keys(WEATHER) as Weather[]).map((x) => [WEATHER[x].label, WEATHER[x].speed, WEATHER[x].accel, WEATHER[x].decel, WEATHER[x].gap, WEATHER[x].ped, WEATHER[x].visibility, WEATHER[x].risk] as Cell[]),
+        ],
+      };
+    },
+  },
   events: {
     title: "이벤트 기록",
     build: (sim) => ({ name: "이벤트 기록", rows: [["시간(초)", "경과", "종류", "내용"], ...sim.events.filter((e) => e.kind !== "signal").map((e) => [r1(e.t, 1), fmtTime(e.t), e.kind, e.msg])] }),
@@ -229,6 +257,7 @@ export function AnalysisPage({ c }: { c: SimController }) {
   const exportResult = () => downloadJSON(`분석결과-${stamp()}.json`, { kpiVersion: KPI_VERSION, simTime: sim.t, config: cfg, kpi: k, series, liveChanges: sim.liveChanges });
   const xl = (...keys: string[]) => () => exportSheets(sim, keys, keys.length === 1 ? SHEETS[keys[0]].title : "통계분석");
   const [tab, setTab] = useState<AnalysisTab>("all");
+  const [cmp, setCmp] = useState<WeatherCmp>(null);
 
   return (
     <div className="h-full overflow-y-auto bg-[#0c0d10] p-4">
@@ -241,6 +270,9 @@ export function AnalysisPage({ c }: { c: SimController }) {
           </span>
           <span>교통량: {preset ? DEMAND_PRESETS[preset].label : "직접 입력"}</span>
           <span>시스템: {itsOn.length ? itsOn.join(" · ") : "모두 꺼짐"}</span>
+          <span>
+            날씨: {WEATHER[cfg.weather]?.icon} {WEATHER[cfg.weather]?.label}
+          </span>
           <span className="text-zinc-500">시나리오 #{cfg.run.seed} · 계산 버전 {KPI_VERSION}</span>
           <span className="ml-auto flex gap-1.5">
             <Button onClick={xl(...Object.keys(SHEETS))} variant="primary" className="whitespace-nowrap">
@@ -277,6 +309,7 @@ export function AnalysisPage({ c }: { c: SimController }) {
         {tab === "pedExt" && <PedExtTab c={c} xl={xl} />}
         {tab === "ai" && <AiTab c={c} xl={xl} />}
         {tab === "smart" && <SmartTab c={c} xl={xl} />}
+        {tab === "weather" && <WeatherTab c={c} xl={xl} cmp={cmp} setCmp={setCmp} />}
         {tab === "all" && (
         <>
         {/* 핵심 지표 */}
@@ -382,6 +415,7 @@ export function KpiTable({ c }: { c: SimController }) {
     ["ped", "보행"],
     ["safety", "안전 (가상)"],
     ["its", "시스템 작동"],
+    ["weather", "날씨"],
   ] as const;
   return (
     <div className="max-h-[420px] overflow-y-auto">
@@ -413,12 +447,13 @@ export function KpiTable({ c }: { c: SimController }) {
 
 // ───────── 시스템별 분석 탭 ─────────
 
-type AnalysisTab = "all" | "pedExt" | "ai" | "smart";
+type AnalysisTab = "all" | "pedExt" | "ai" | "smart" | "weather";
 const ANALYSIS_TABS: { id: AnalysisTab; label: string; its?: keyof ScenarioConfig["its"] }[] = [
   { id: "all", label: "총괄" },
   { id: "pedExt", label: "보행신호 자동연장", its: "pedExtension" },
   { id: "ai", label: "AI 횡단보도", its: "aiCrosswalk" },
   { id: "smart", label: "스마트교차로", its: "smart" },
+  { id: "weather", label: "날씨" },
 ];
 type Xl = (...keys: string[]) => () => void;
 
@@ -690,6 +725,144 @@ function SmartTab({ c, xl }: { c: SimController; xl: Xl }) {
           <LogList c={c} kinds={["smart_adjust"]} empty="조정 기록 없음" />
         </Card>
       </div>
+    </>
+  );
+}
+
+// ───────── 날씨 탭 ─────────
+
+const WEATHERS: Weather[] = ["clear", "rain", "snow"];
+type WeatherCmp = null | { running: true; progress: number } | { running: false; seed: number; duration: number; results: Record<Weather, KPIResult> };
+
+/** 날씨 비교 지표 (lower = 낮을수록 좋음) */
+const CMP_ROWS: { label: string; unit: string; get: (k: KPIResult) => number; digits: number; lower: boolean }[] = [
+  { label: "날씨 적용 목표속도", unit: "km/h", get: (k) => k.targetSpeed, digits: 1, lower: false },
+  { label: "평균 통행속도", unit: "km/h", get: (k) => k.avgSpeed, digits: 1, lower: false },
+  { label: "처리교통량", unit: "대/시", get: (k) => k.throughput, digits: 0, lower: false },
+  { label: "평균 정지지체", unit: "초/대", get: (k) => k.avgWaitTime, digits: 1, lower: true },
+  { label: "혼잡 비율", unit: "%", get: (k) => k.congestionRate, digits: 1, lower: true },
+  { label: "평균 제동거리", unit: "m", get: (k) => k.avgBrakeDist, digits: 1, lower: true },
+  { label: "안전거리 위반", unit: "회", get: (k) => k.gapViolations, digits: 0, lower: true },
+  { label: "급감속", unit: "회", get: (k) => k.hardBrakes, digits: 0, lower: true },
+  { label: "평균 보행속도", unit: "m/s", get: (k) => k.pedAvgSpeed, digits: 2, lower: false },
+  { label: "보행 대기시간", unit: "초", get: (k) => k.pedAvgWait, digits: 1, lower: true },
+  { label: "가상 위험도", unit: "점", get: (k) => k.riskScore, digits: 1, lower: true },
+];
+
+function WeatherTab({ c, xl, cmp, setCmp }: { c: SimController; xl: Xl; cmp: WeatherCmp; setCmp: (v: WeatherCmp) => void }) {
+  useController(c);
+  const sim = c.sim;
+  const k = sim.kpi();
+  const cfg = c.applied;
+  const w = WEATHER[cfg.weather] ?? WEATHER.clear;
+  const series = sim.series;
+  const riskBase = k.riskScore / (k.riskWeatherFactor || 1);
+
+  const runCompare = async () => {
+    setCmp({ running: true, progress: 0 });
+    const results = {} as Record<Weather, KPIResult>;
+    for (let i = 0; i < WEATHERS.length; i++) {
+      const x = cloneConfig(cfg);
+      x.weather = WEATHERS[i];
+      results[WEATHERS[i]] = (await runHeadless(x, (r) => setCmp({ running: true, progress: (i + r) / WEATHERS.length }))).kpi;
+    }
+    setCmp({ running: false, seed: cfg.run.seed, duration: cfg.run.duration, results });
+  };
+  const exportCmp = () => {
+    if (!cmp || cmp.running) return;
+    const rows: Cell[][] = [
+      ["지표", "단위", ...WEATHERS.map((x) => WEATHER[x].label), ...WEATHERS.slice(1).map((x) => `${WEATHER[x].label} 변화(%)`)],
+      ...CMP_ROWS.map((r) => {
+        const base = r.get(cmp.results.clear);
+        return [r.label, r.unit, ...WEATHERS.map((x) => r1(r.get(cmp.results[x]), r.digits)), ...WEATHERS.slice(1).map((x) => (base ? r1(((r.get(cmp.results[x]) - base) / base) * 100) : null))] as Cell[];
+      }),
+      [],
+      ["비교 조건", `시나리오 #${cmp.seed} · 실행시간 ${cmp.duration}초 · 날씨 외 모든 설정 동일`],
+    ];
+    downloadXlsx(`날씨비교-${stamp()}.xlsx`, [{ name: "날씨 비교", rows }, SHEETS.weather.build(sim)]);
+  };
+
+  return (
+    <>
+      <p className="text-[11px] text-zinc-500">
+        현재 계수: 목표속도 ×{w.speed} · 가속 ×{w.accel} · 감속 ×{w.decel} · 안전거리 ×{w.gap} · 보행속도 ×{w.ped} · 가시거리 {w.visibility} · 위험도 가중치 ×{w.risk} (시뮬레이션용 기본값)
+      </p>
+      <div className="grid grid-cols-4 gap-2 xl:grid-cols-8">
+        <Tile label="현재 날씨" value={`${w.icon} ${w.label}`} sub={`가시거리 ${w.visibility}`} />
+        <Tile label="날씨 적용 목표속도" value={fmt(k.targetSpeed, 1)} unit="km/h" sub={`감소율 ${fmt(k.targetSpeedDrop, 1)}%`} />
+        <Tile label="평균 통행속도" value={fmt(k.avgSpeed, 1)} unit="km/h" />
+        <Tile label="평균 제동거리" value={fmt(k.avgBrakeDist, 1)} unit="m" />
+        <Tile label="안전거리 위반" value={fmt(k.gapViolations, 0)} unit="회" />
+        <Tile label="급감속" value={fmt(k.hardBrakes, 0)} unit="회" sub={cfg.weather === "snow" ? `미끄러짐 위험 ${k.riskCounts.risk_skid ?? 0}회` : undefined} />
+        <Tile label="평균 보행속도" value={fmt(k.pedAvgSpeed, 2)} unit="m/s" />
+        <Tile label="가상 위험도" value={fmt(k.riskScore, 1)} unit="점" sub={`날씨 가중치 전 ${fmt(riskBase, 1)} → ×${k.riskWeatherFactor}`} />
+      </div>
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <Card title="평균 통행속도" sub="1초 간격" onExport={xl("series")}>
+          <LineChart title="평균 통행속도" unit="km/h" height={150} xLabel={fmtTime} yDigits={1} series={[{ name: "평균 통행속도", values: series.map((p) => ({ x: p.t, y: p.avgSpeed })) }]} />
+        </Card>
+        <Card title="가상 위험도" sub="누적 · 날씨 가중치 적용" onExport={xl("series")}>
+          <LineChart title="가상 위험도" unit="점" height={150} xLabel={fmtTime} yDigits={1} series={[{ name: "가상 위험도", color: SERIES_COLORS[1], values: series.map((p) => ({ x: p.t, y: p.risk })) }]} />
+        </Card>
+      </div>
+      <Card title="날씨 비교 (맑음 · 비 · 눈)" sub="날씨만 바꾸고 나머지 조건 동일" onExport={cmp && !cmp.running ? exportCmp : undefined}>
+        <div className="mb-2 flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
+          <Button onClick={runCompare} variant="primary" disabled={!!cmp?.running}>
+            {cmp?.running ? `실행 중 ${Math.round(cmp.progress * 100)}%` : cmp ? "다시 비교" : "비교 실행"}
+          </Button>
+          <span>교차로 형태 · 교통량 · 차종 구성 · 보행자 수 · 신호체계 · 시스템 설정 · 실행시간({cfg.run.duration}초) · 시나리오 #{cfg.run.seed} 고정, 날씨만 변경</span>
+        </div>
+        {cmp && !cmp.running && (
+          <>
+            {(cmp.seed !== cfg.run.seed || cmp.duration !== cfg.run.duration) && <p className="mb-2 text-[11px] text-amber-300">비교 실행 이후 설정이 바뀜 · 다시 비교 권장</p>}
+            <table className="w-full table-fixed text-[11px]">
+              <thead>
+                <tr className="text-zinc-400">
+                  <th className="w-40 py-1 text-left font-normal">지표</th>
+                  {WEATHERS.map((x) => (
+                    <th key={x} className={`text-right font-normal ${x === cfg.weather ? "text-sky-200" : ""}`}>
+                      {WEATHER[x].icon} {WEATHER[x].label}
+                    </th>
+                  ))}
+                  {WEATHERS.slice(1).map((x) => (
+                    <th key={x} className="text-right font-normal">
+                      {WEATHER[x].label} 변화
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                {CMP_ROWS.map((r) => {
+                  const base = r.get(cmp.results.clear);
+                  return (
+                    <tr key={r.label} className="border-t border-zinc-800/70">
+                      <td className="py-1.5 text-zinc-200">
+                        {r.label} <span className="text-[10px] text-zinc-500">({r.unit})</span>
+                      </td>
+                      {WEATHERS.map((x) => (
+                        <td key={x} className="text-right text-zinc-100">
+                          {fmt(r.get(cmp.results[x]), r.digits)}
+                        </td>
+                      ))}
+                      {WEATHERS.slice(1).map((x) => {
+                        const v = r.get(cmp.results[x]);
+                        const imp = improvement(base, v, r.lower);
+                        const pct = base ? ((v - base) / base) * 100 : null;
+                        return (
+                          <td key={x} className={`text-right ${imp === null || Math.abs(imp) < 0.05 ? "text-zinc-500" : imp > 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                            {pct === null ? "-" : `${pct > 0 ? "+" : ""}${fmt(pct, 1)}%`}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p className="mt-1 text-[10px] text-zinc-500">변화율은 맑음 대비 · 초록 = 개선, 빨강 = 악화 · 가상 위험도는 실제 사고 확률 아님</p>
+          </>
+        )}
+      </Card>
     </>
   );
 }

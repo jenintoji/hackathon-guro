@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { cloneConfig, defaultScenario } from "@/sim/config";
-import { DIR_LABEL, DIRS, ENGINE_VERSION, TURN_LABEL, VEHICLE_LABEL, type Turn } from "@/sim/types";
+import { cloneConfig, defaultScenario, WEATHER } from "@/sim/config";
+import { DIR_LABEL, DIRS, ENGINE_VERSION, TURN_LABEL, VEHICLE_LABEL, type Turn, type Weather } from "@/sim/types";
 import { AlertsPanel, GradePanel, MiniMap, VolumePanel } from "./BottomPanels";
 import { AnalysisPage } from "./AnalysisPage";
 import { Icon, type IconName } from "./icons";
@@ -512,9 +512,10 @@ function HudTypeFilter({ view, setView, counts }: { view: ViewOptions; setView: 
   );
 }
 
-type QuickId = "daynight" | "its" | "focus" | "view";
+type QuickId = "daynight" | "weather" | "its" | "focus" | "view";
 const QUICK: { id: QuickId; icon: React.ReactNode; label: string }[] = [
   { id: "daynight", icon: <span className="text-base leading-none">☀</span>, label: "주·야간" },
+  { id: "weather", icon: <span className="text-base leading-none">☂</span>, label: "날씨" },
   { id: "its", icon: <Icon name="its" size={18} />, label: "시스템" },
   { id: "focus", icon: <span className="text-base leading-none">◎</span>, label: "차로 강조" },
   { id: "view", icon: <Icon name="eye" size={18} />, label: "보기·시점" },
@@ -544,6 +545,7 @@ function QuickPanel({
   const focusOn = view.focusDir !== null || view.focusTurn !== null;
   const badge: Record<QuickId, React.ReactNode> = {
     daynight: <span className={`text-[9px] ${view.night ? "text-indigo-300" : "text-amber-300"}`}>{view.night ? "야간" : "주간"}</span>,
+    weather: <span className="text-[9px] text-sky-300">{WEATHER[c.draft.weather ?? "clear"].label}</span>,
     its: <span className="text-[9px] text-sky-300">{itsOn}/3</span>,
     focus: focusOn ? <span className="h-1.5 w-1.5 rounded-full bg-sky-400" /> : null,
     view: null,
@@ -594,6 +596,7 @@ function QuickPanel({
                   ))}
                 </div>
               )}
+              {open === "weather" && <WeatherControl c={c} />}
               {open === "its" && <ITSCard c={c} onDetail={onItsDetail} className="w-full !bg-transparent !p-0 !shadow-none !border-0" />}
               {open === "focus" && <FocusControl view={view} setView={setView} />}
               {open === "view" && (
@@ -621,6 +624,63 @@ function QuickPanel({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** 날씨 선택 (주·야간과 독립, 실행 중 즉시 반영) + 적용 계수 */
+function WeatherControl({ c }: { c: SimController }) {
+  useController(c);
+  const cur = c.draft.weather ?? "clear";
+  const rows: [string, (w: (typeof WEATHER)[Weather]) => string][] = [
+    ["차량 목표속도", (w) => `${Math.round(w.speed * 100)}%`],
+    ["가속 성능", (w) => `${Math.round(w.accel * 100)}%`],
+    ["감속 성능", (w) => `${Math.round(w.decel * 100)}%`],
+    ["안전거리", (w) => (w.gap === 1 ? "기본" : `+${Math.round((w.gap - 1) * 100)}%`)],
+    ["보행속도", (w) => (w.ped === 1 ? "기본" : `-${Math.round((1 - w.ped) * 100)}%`)],
+    ["가시거리", (w) => w.visibility],
+    ["위험도 가중치", (w) => `${w.risk.toFixed(1)}배`],
+  ];
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="grid grid-cols-3 gap-2" role="group" aria-label="날씨">
+        {(Object.keys(WEATHER) as Weather[]).map((w) => (
+          <button
+            key={w}
+            aria-pressed={cur === w}
+            onClick={() => c.updateDraft((x) => void (x.weather = w))}
+            className={`flex flex-col items-center gap-0.5 rounded-md py-2.5 text-[12px] font-medium ${cur === w ? "bg-sky-700 text-white" : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"}`}
+          >
+            <span className="text-lg leading-none">{WEATHER[w].icon}</span>
+            {WEATHER[w].label}
+          </button>
+        ))}
+      </div>
+      <table className="w-full text-[11px]">
+        <thead>
+          <tr className="text-zinc-500">
+            <th className="py-1 text-left font-normal">적용 항목</th>
+            {(Object.keys(WEATHER) as Weather[]).map((w) => (
+              <th key={w} className={`text-right font-normal ${cur === w ? "text-sky-300" : ""}`}>
+                {WEATHER[w].label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="tabular-nums">
+          {rows.map(([label, f]) => (
+            <tr key={label} className="border-t border-zinc-800/70">
+              <td className="py-1 text-zinc-300">{label}</td>
+              {(Object.keys(WEATHER) as Weather[]).map((w) => (
+                <td key={w} className={`text-right ${cur === w ? "font-semibold text-zinc-50" : "text-zinc-400"}`}>
+                  {f(WEATHER[w])}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-[10px] leading-snug text-zinc-500">시뮬레이션용 기본값 (실제 도로 물리 기준 아님). 주·야간과 함께 선택 가능, 실행 중 즉시 반영.</p>
     </div>
   );
 }

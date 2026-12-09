@@ -7,6 +7,7 @@ import { Rng } from "@/sim/rng";
 import { DIRS, type Dir, type Vec2 } from "@/sim/types";
 import type { SimController } from "./controller";
 import { glowMat, nightOnly } from "./night";
+import { groundSurfaceRef } from "./weather";
 import { barkTexture, BILLBOARD_COUNT, billboardTexture, facadeEmissive, facadeMaps, glowTexture, leafTexture, paverPbr, type FacadeKind } from "./textures";
 
 /** 보도 높이 (차도보다 15cm 높음, 연석으로 구분) */
@@ -267,7 +268,7 @@ function Pavement({ pts }: { pts: Vec2[] }) {
   const tex = useMemo(() => paverPbr(), []);
   return (
     <mesh geometry={geo} rotation={[-Math.PI / 2, 0, 0]} position={[0, SIDEWALK_Y, 0]} receiveShadow>
-      <meshStandardMaterial map={tex.map} roughnessMap={tex.roughnessMap} normalMap={tex.normalMap} color="#d8d2c8" roughness={1} side={THREE.DoubleSide} />
+      <meshStandardMaterial ref={groundSurfaceRef} map={tex.map} roughnessMap={tex.roughnessMap} normalMap={tex.normalMap} color="#d8d2c8" roughness={1} side={THREE.DoubleSide} />
     </mesh>
   );
 }
@@ -457,11 +458,11 @@ export function City({ c }: { c: SimController }) {
     <group>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.03, 0]} receiveShadow>
         <planeGeometry args={[1400, 1400]} />
-        <meshStandardMaterial color="#9c9a92" roughness={1} />
+        <meshStandardMaterial ref={groundSurfaceRef} color="#9c9a92" roughness={1} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.01, 0]} receiveShadow>
         <planeGeometry args={[ext * 2, ext * 2]} />
-        <meshStandardMaterial color="#5a5c60" roughness={0.95} />
+        <meshStandardMaterial ref={groundSurfaceRef} color="#5a5c60" roughness={0.95} />
       </mesh>
       {decor.sidewalks.map((pts, i) => (
         <Pavement key={i} pts={pts} />

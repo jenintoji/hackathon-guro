@@ -7,7 +7,7 @@ export interface KpiDef {
   unit: string;
   formula: string; // 정의·계산 방법
   digits: number;
-  group: "traffic" | "ped" | "safety" | "its";
+  group: "traffic" | "ped" | "safety" | "its" | "weather";
 }
 
 export const KPI_DEFS: KpiDef[] = [
@@ -34,6 +34,12 @@ export const KPI_DEFS: KpiDef[] = [
   { key: "pedExtTotal", label: "총 연장시간", unit: "초", formula: "자동연장으로 늘어난 보행 녹색시간의 합", digits: 0, group: "its" },
   { key: "smartAdjustCount", label: "신호시간 조정 횟수", unit: "회", formula: "스마트교차로가 녹색시간을 연장하거나 조기 종료한 횟수", digits: 0, group: "its" },
   { key: "aiWarnCount", label: "AI 경고 횟수", unit: "회", formula: "전광판이 경고(과속·보행자 주의·차량 접근)로 바뀐 횟수", digits: 0, group: "its" },
+  { key: "targetSpeed", label: "날씨 적용 목표속도", unit: "km/h", formula: "진입 차량의 목표속도 평균 (차종 기본 목표속도 × 날씨 계수: 맑음 1.0 · 비 0.85 · 눈 0.7)", digits: 1, group: "weather" },
+  { key: "targetSpeedDrop", label: "목표속도 감소율", unit: "%", formula: "맑음 기준 목표속도 대비 날씨로 줄어든 비율", digits: 1, group: "weather" },
+  { key: "avgBrakeDist", label: "평균 제동거리", unit: "m", formula: "차종 기준 목표속도에서 정지까지 거리 v²/(2×감속도)의 평균. 같은 속도에서 노면 상태만 비교 (감속 성능: 맑음 1.0 · 비 0.8 · 눈 0.6배 → 제동거리 1.0 · 1.25 · 1.67배)", digits: 1, group: "weather" },
+  { key: "gapViolations", label: "안전거리 위반", unit: "회", formula: "차간 간격이 최소 안전거리(1m × 날씨 안전거리 계수: 맑음 1.0 · 비 1.3 · 눈 1.6) 미만인 횟수", digits: 0, group: "weather" },
+  { key: "pedAvgSpeed", label: "평균 보행속도", unit: "m/s", formula: "보행자 보행속도 평균 (날씨 계수: 맑음 1.0 · 비 0.9 · 눈 0.8)", digits: 2, group: "weather" },
+  { key: "riskWeatherFactor", label: "위험도 날씨 가중치", unit: "배", formula: "가상 위험도 이벤트에 곱하는 날씨 가중치 (맑음 1.0 · 비 1.2 · 눈 1.5)", digits: 1, group: "weather" },
 ];
 
 export const RISK_LABEL: Record<string, string> = {
@@ -42,7 +48,8 @@ export const RISK_LABEL: Record<string, string> = {
   risk_hard_brake: "급감속",
   risk_stranded: "잔류 보행자",
   risk_red_violation: "적색 신호 위반",
-  risk_min_gap: "차간거리 1m 이내",
+  risk_min_gap: "안전거리 위반 (차간거리)",
+  risk_skid: "미끄러짐 위험 (눈길)",
 };
 
 /** 전문 용어 설명 (물음표 말풍선) */

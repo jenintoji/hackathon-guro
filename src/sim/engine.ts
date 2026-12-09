@@ -1,4 +1,4 @@
-import { VEHICLE_SPECS } from "./config";
+import { VEHICLE_SPECS, WEATHER } from "./config";
 import { buildNetwork, dist, dot, OUT_DIR, pointAt, rightOf, IN_DIR, sub } from "./geometry";
 import { deriveSeed, Rng } from "./rng";
 import {
@@ -42,6 +42,7 @@ export const RISK_WEIGHTS: Record<string, number> = {
   risk_stranded: 1,
   risk_red_violation: 5,
   risk_min_gap: 2,
+  risk_skid: 3,
 };
 
 const KMH = 1 / 3.6;
@@ -144,6 +145,14 @@ export interface KPIResult {
   aiWarnCount: number;
   aiVehDetect: number;
   aiPedDetect: number;
+  // 날씨
+  weather: ScenarioConfig["weather"];
+  targetSpeed: number; // 날씨 적용 평균 목표속도 km/h
+  targetSpeedDrop: number; // 목표속도 감소율 % (맑음 기준)
+  avgBrakeDist: number; // 목표속도에서 정지까지 평균 제동거리 m
+  gapViolations: number; // 안전거리 위반 횟수
+  pedAvgSpeed: number; // 평균 보행속도 m/s
+  riskWeatherFactor: number; // 위험도 날씨 가중치
   slipApproachSpeed: number; // 도류화 횡단보도 접근 평균속도 km/h
   slipZoneRisk: number; // 도류화 횡단보도 30m 이내 가상 위험도
   hardBrakes: number;
@@ -223,6 +232,12 @@ export class Simulation {
     aiWarn: 0,
     aiVehDetect: 0,
     aiPedDetect: 0,
+    targetSpeedSum: 0,
+    baseSpeedSum: 0,
+    brakeDistSum: 0,
+    vehSpawned: 0,
+    pedSpeedSum: 0,
+    pedSpawned: 0,
     slipSpeedSum: 0,
     slipSpeedN: 0,
     slipZoneRisk: 0,
@@ -399,6 +414,13 @@ export class Simulation {
       aiWarnCount: a.aiWarn,
       aiVehDetect: a.aiVehDetect,
       aiPedDetect: a.aiPedDetect,
+      weather: this.cfg.weather,
+      targetSpeed: a.vehSpawned ? a.targetSpeedSum / a.vehSpawned : 0,
+      targetSpeedDrop: a.baseSpeedSum > 0 ? (1 - a.targetSpeedSum / a.baseSpeedSum) * 100 : 0,
+      avgBrakeDist: a.vehSpawned ? a.brakeDistSum / a.vehSpawned : 0,
+      gapViolations: a.riskCounts.risk_min_gap ?? 0,
+      pedAvgSpeed: a.pedSpawned ? a.pedSpeedSum / a.pedSpawned : 0,
+      riskWeatherFactor: WEATHER[this.cfg.weather]?.risk ?? 1,
       slipApproachSpeed: div(a.slipSpeedSum, a.slipSpeedN),
       slipZoneRisk: a.slipZoneRisk,
       hardBrakes: a.riskCounts["risk_hard_brake"] ?? 0,
@@ -591,6 +613,11 @@ export class Simulation {
     }
   }
 
+  /** 현재 날씨 계수 */
+  private get wx() {
+    return WEATHER[this.cfg.weather] ?? WEATHER.clear;
+  }
+
   private countSmart(kind: "extend" | "gapout") {
     if (!this.measuring) return;
     this.acc.smartAdjust++;
@@ -652,8 +679,16 @@ export class Simulation {
       const spec = VEHICLE_SPECS[pv.type];
       if (lastCoord < spec.minGap + 3) continue;
       q.shift();
-      const desired = spec.desiredSpeed * KMH;
+      const W = this.wx;
+      const desired = spec.desiredSpeed * KMH * W.speed;
       const v = lastCoord === Infinity ? desired * 0.9 : Math.min(desired * 0.9, lastV + Math.max(0, lastCoord - 8) * 0.3);
+      if (this.measuring) {
+        // 날씨 지표: 목표속도(날씨 적용/기준), 기준 목표속도에서 정지까지 제동거리 v²/(2b·감속 계수) (같은 속도에서 노면 상태 비교)
+        this.acc.targetSpeedSum += desired * 3.6;
+        this.acc.baseSpeedSum += spec.desiredSpeed;
+        this.acc.brakeDistSum += (spec.desiredSpeed * KMH) ** 2 / (2 * spec.comfortDecel * W.decel);
+        this.acc.vehSpawned++;
+      }
       const pt = pointAt(pv.path, 0);
       const veh: VehicleExt = {
         id: this.nextId++,
@@ -711,7 +746,7 @@ export class Simulation {
         crosswalk: cw,
         dirSign,
         t: 0,
-        speed: Math.min(2.2, Math.max(0.5, speedRaw)),
+        speed: Math.min(2.2, Math.max(0.5, speedRaw)) * this.wx.ped,
         slow,
         state: "waiting",
         pos: { x: 0, y: 0 },
@@ -726,6 +761,8 @@ export class Simulation {
       this.placePed(p);
       this.peds.push(p);
       if (this.measuring) {
+        this.acc.pedSpeedSum += p.speed;
+        this.acc.pedSpawned++;
         this.acc.pedArrived++;
         this.acc.dir[p.crosswalk.arm].pedArrived++;
       }
@@ -832,15 +869,16 @@ export class Simulation {
       const spec = v.spec;
       const p = v.path;
       const behavingAggressive = v.aggressive && !(ai.enabled && v.warned && v.complied);
-      let v0 = spec.desiredSpeed * KMH * (v.aggressive ? 1.12 : 1);
+      const W = this.wx;
+      let v0 = spec.desiredSpeed * KMH * (v.aggressive ? 1.12 : 1) * W.speed;
       // 회전 구간 속도
-      let vTurn = spec.turnSpeed * KMH;
-      if (p.channelized && behavingAggressive) vTurn = 45 * KMH;
+      let vTurn = spec.turnSpeed * KMH * W.speed;
+      if (p.channelized && behavingAggressive) vTurn = 45 * KMH * W.speed;
       if (p.channelized && ai.enabled && v.warned && v.complied && ai.slowCommand) vTurn = Math.min(vTurn, ai.speedLimit * KMH * 0.7);
       if (p.turn !== "T") {
         if (v.s >= p.turnStartS && v.s <= p.turnEndS) v0 = Math.min(v0, vTurn);
         else if (v.s < p.turnStartS) {
-          const b = behavingAggressive ? 3.0 : 1.5;
+          const b = (behavingAggressive ? 3.0 : 1.5) * W.decel;
           v0 = Math.min(v0, Math.sqrt(vTurn * vTurn + 2 * b * (p.turnStartS - v.s)));
         }
       }
@@ -852,7 +890,8 @@ export class Simulation {
       if (lead) {
         gap = lead.gap;
         lv = lead.v;
-        if (gap < THRESHOLDS.riskMinGapVeh && v.v > 3 && this.pairOnce(`g-${v.id}`, 10)) {
+        // 안전거리 위반: 날씨로 늘어난 필요 간격 기준
+        if (gap < THRESHOLDS.riskMinGapVeh * W.gap && v.v > 3 && this.pairOnce(`g-${v.id}`, 10)) {
           this.addRisk("risk_min_gap", `차량 간 최소거리 위반 (${gap.toFixed(1)}m)`, v.pos, 1);
         }
       }
@@ -868,7 +907,7 @@ export class Simulation {
         if (color === "G") v.yellow = null;
         else if (color === "Y" && v.yellow === null) {
           const need = (v.v * v.v) / (2 * Math.max(dStop, 0.01));
-          v.yellow = dStop < 2 || need > 3.5 ? "go" : "stop";
+          v.yellow = dStop < 2 || need > 3.5 * W.decel ? "go" : "stop";
         }
         if ((color === "R" && v.yellow !== "go") || (color === "Y" && v.yellow === "stop")) obstacle(p.stopS - 0.3);
       }
@@ -895,18 +934,19 @@ export class Simulation {
           });
           // 편안한 감속으로 정지 불가하면 합류 진행 (급정지 방지)
           const need = (v.v * v.v) / (2 * Math.max(dM - 0.5, 0.1));
-          if (blocked && need < spec.comfortDecel * 1.4) obstacle(mergeSeg.s0 - 0.5);
+          if (blocked && need < spec.comfortDecel * W.decel * 1.4) obstacle(mergeSeg.s0 - 0.5);
         }
       }
 
       // IDM
-      const T = behavingAggressive ? 1.0 : 1.5;
-      const a0 = spec.maxAccel;
-      const b = spec.comfortDecel;
+      // 날씨: 차두시간·최소 간격 증가, 가속·감속 성능 저하
+      const T = (behavingAggressive ? 1.0 : 1.5) * W.gap;
+      const a0 = spec.maxAccel * W.accel;
+      const b = spec.comfortDecel * W.decel;
       const free = 1 - Math.pow(v.v / Math.max(v0, 0.1), 4);
       let acc = a0 * free;
       if (gap < Infinity) {
-        const sStar = spec.minGap + Math.max(0, v.v * T + (v.v * (v.v - lv)) / (2 * Math.sqrt(a0 * b)));
+        const sStar = spec.minGap * W.gap + Math.max(0, v.v * T + (v.v * (v.v - lv)) / (2 * Math.sqrt(a0 * b)));
         acc = a0 * (free - Math.pow(sStar / Math.max(gap, 0.1), 2));
       }
       if (obsGap < Infinity) {
@@ -914,7 +954,8 @@ export class Simulation {
         const sStar = 0.5 + Math.max(0, v.v * 0.6 + (v.v * v.v) / (2 * Math.sqrt(a0 * b)));
         acc = Math.min(acc, a0 * (free - Math.pow(sStar / Math.max(obsGap, 0.1), 2)));
       }
-      acc = Math.max(-9, Math.min(a0, acc));
+      // 노면 마찰 한계: 젖은·눈 덮인 노면에서는 최대 감속도 감소
+      acc = Math.max(-9 * W.decel, Math.min(a0, acc));
       results.push({ v, a: acc });
     }
 
@@ -936,9 +977,14 @@ export class Simulation {
           if (color === "R" && v.yellow !== "go") this.addRisk("risk_red_violation", `${DIR_LABEL[v.path.from]}측 ${TURN_LABEL[v.path.turn]} 차량 적색 정지선 통과`, v.pos, 1);
         }
       }
-      if (a < -THRESHOLDS.hardBrake && v.v > 2 && this.t - v.lastHardBrake > 5) {
+      // 급감속 기준은 노면 감속 성능 대비 (비·눈에서는 더 약한 감속도 급감속으로 판정)
+      const hb = THRESHOLDS.hardBrake * this.wx.decel;
+      if (a < -hb && v.v > 2 && this.t - v.lastHardBrake > 5) {
         v.lastHardBrake = this.t;
-        this.addRisk("risk_hard_brake", `급감속 ${a.toFixed(1)}m/s² (${v.type === "car" ? "승용차" : v.type === "bus" ? "버스" : "화물차"}, ${(v.v * 3.6).toFixed(0)}km/h)`, v.pos, Math.min(2, -a / THRESHOLDS.hardBrake), v.path.channelized && v.s > v.path.turnStartS - 20 && v.s < v.path.exitS);
+        const slipZone = v.path.channelized && v.s > v.path.turnStartS - 20 && v.s < v.path.exitS;
+        this.addRisk("risk_hard_brake", `급감속 ${a.toFixed(1)}m/s² (${v.type === "car" ? "승용차" : v.type === "bus" ? "버스" : "화물차"}, ${(v.v * 3.6).toFixed(0)}km/h)`, v.pos, Math.min(2, -a / hb), slipZone);
+        // 눈: 급감속 시 미끄러짐 위험
+        if (this.cfg.weather === "snow" && v.v > 4) this.addRisk("risk_skid", `미끄러짐 위험 (눈길 급감속, ${(v.v * 3.6).toFixed(0)}km/h)`, v.pos, 1, slipZone);
       }
       // 도류화 횡단보도 접근 속도 (횡단보도 5m 전 통과 시점)
       const slip = this.slipCrosswalkOf(v.path);
@@ -1023,7 +1069,8 @@ export class Simulation {
         }
       }
       const pedPresent = this.peds.some((p) => p.crosswalk === cw && (p.state === "waiting" || p.state === "crossing"));
-      const speeding = maxSpeed > ai.speedLimit;
+      // 날씨: 감속 성능이 낮으면 같은 거리에서 멈출 수 있는 속도가 낮아짐 → 과속 판정 기준을 √(감속 계수)만큼 낮춤
+      const speeding = maxSpeed > ai.speedLimit * Math.sqrt(this.wx.decel);
       let next: BoardState["case"];
       if (b.facing === "vehicle") {
         next = vehPresent ? (speeding ? (pedPresent ? 1 : 2) : pedPresent ? 3 : 4) : pedPresent ? 5 : 6;
@@ -1173,7 +1220,8 @@ export class Simulation {
   private addRisk(kind: EventKind, msg: string, pos?: { x: number; y: number }, severity = 1, slipZone = false) {
     if (this.measuring) {
       this.acc.riskCounts[kind] = (this.acc.riskCounts[kind] ?? 0) + 1;
-      const w = (RISK_WEIGHTS[kind] ?? 1) * severity;
+      // 날씨 위험도 가중치 (맑음 1.0 · 비 1.2 · 눈 1.5)
+      const w = (RISK_WEIGHTS[kind] ?? 1) * severity * this.wx.risk;
       this.acc.risk += w;
       if (slipZone) this.acc.slipZoneRisk += w;
     }

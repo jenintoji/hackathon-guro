@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { DIRS, DIR_LABEL, type Dir, type SignalColor } from "@/sim/types";
+import { WEATHER } from "@/sim/config";
 import { type SimController, useController } from "./controller";
 import { BOARD_CASE_INFO, LedBoard } from "./LedBoard";
 import { LineChart } from "./LineChart";
@@ -183,6 +184,9 @@ export function StatusPill({ c }: { c: SimController }) {
       </span>
       <span className="text-zinc-400">
         보행자 <b className="text-zinc-100">{sim.peds.length}</b>명
+      </span>
+      <span className="text-zinc-400">
+        {WEATHER[c.applied.weather ?? "clear"].icon} {WEATHER[c.applied.weather ?? "clear"].label}
       </span>
       <span className="text-zinc-400">시나리오 #{c.applied.run.seed}</span>
       <span className="rounded bg-amber-500/20 px-1.5 text-amber-300">가상 데이터</span>

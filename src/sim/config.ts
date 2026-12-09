@@ -5,6 +5,7 @@ import {
   type ScenarioConfig,
   type VehicleSpec,
   type VehicleType,
+  type Weather,
 } from "./types";
 
 export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
@@ -56,6 +57,17 @@ export function matchDemandPreset(c: ScenarioConfig): DemandPresetId | null {
 }
 
 /** 데모 기준 시나리오: 편도 2차로, 남측 우회전 도류화, 횡단보도 4개, 출근 시간 수요 */
+/**
+ * 날씨별 계수 (시뮬레이션용 기본값 — 실제 도로 물리 기준 아님, 검증 자료에 따라 조정 가능)
+ * speed: 목표속도, accel: 가속 성능, decel: 감속 성능, gap: 안전거리(최소 간격·차두시간),
+ * ped: 보행속도, risk: 가상 위험도 가중치
+ */
+export const WEATHER: Record<Weather, { label: string; icon: string; speed: number; accel: number; decel: number; gap: number; ped: number; risk: number; visibility: string }> = {
+  clear: { label: "맑음", icon: "☀", speed: 1, accel: 1, decel: 1, gap: 1, ped: 1, risk: 1, visibility: "정상" },
+  rain: { label: "비", icon: "☂", speed: 0.85, accel: 0.9, decel: 0.8, gap: 1.3, ped: 0.9, risk: 1.2, visibility: "감소" },
+  snow: { label: "눈", icon: "❄", speed: 0.7, accel: 0.7, decel: 0.6, gap: 1.6, ped: 0.8, risk: 1.5, visibility: "크게 감소" },
+};
+
 export function defaultScenario(): ScenarioConfig {
   const approach = (channelized = false) => ({
     lanes: 2,
@@ -105,6 +117,7 @@ export function defaultScenario(): ScenarioConfig {
       aiCrosswalk: { enabled: false, detectRange: 60, speedLimit: 30, ttcThreshold: 3, slowCommand: true, compliance: 85, pedBoardType: 1 },
     },
     run: { seed: 20261209, duration: 900, warmup: 120, maxVehicles: 400, maxPeds: 250 },
+    weather: "clear",
   };
   applyDemandPreset(cfg, "morning");
   return cfg;
@@ -120,6 +133,7 @@ export function normalizeScenario(c: ScenarioConfig): ScenarioConfig {
   const pe = c.its.pedExtension as Partial<ScenarioConfig["its"]["pedExtension"]>;
   if (!pe.extendSec) c.its.pedExtension = { enabled: !!pe.enabled, extendSec: { N: 5, E: 5, S: 5, W: 5 } };
   if (c.its.aiCrosswalk.pedBoardType !== 2) c.its.aiCrosswalk.pedBoardType = 1;
+  if (!c.weather || !(c.weather in WEATHER)) c.weather = "clear";
   return c;
 }
 

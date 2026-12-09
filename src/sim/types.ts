@@ -119,12 +119,17 @@ export interface RunConfig {
   maxPeds: number;
 }
 
+/** 날씨 프리셋 */
+export type Weather = "clear" | "rain" | "snow";
+
 export interface ScenarioConfig {
   intersection: IntersectionConfig;
   demand: DemandConfig;
   signal: SignalConfig;
   its: ITSConfig;
   run: RunConfig;
+  /** 날씨 (주·야간과 독립, 실행 중 즉시 반영) */
+  weather: Weather;
 }
 
 // ───────────────────────── 기하 ─────────────────────────
@@ -254,7 +259,8 @@ export type EventKind =
   | "risk_hard_brake"
   | "risk_stranded"
   | "risk_red_violation"
-  | "risk_min_gap";
+  | "risk_min_gap"
+  | "risk_skid";
 
 export interface SimEvent {
   t: number;

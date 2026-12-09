@@ -244,3 +244,36 @@ describe("improvement", () => {
   it("증가가 개선인 지표", () => expect(improvement(100, 120, false)).toBeCloseTo(20));
   it("기준값 0 → 계산 불가", () => expect(improvement(0, 5, true)).toBeNull());
 });
+
+describe("날씨", () => {
+  const run = (w: "clear" | "rain" | "snow") => {
+    const c = short(400);
+    c.weather = w;
+    return runSync(c).kpi();
+  };
+  const clear = run("clear");
+  const rain = run("rain");
+  const snow = run("snow");
+  it("목표속도·보행속도: 맑음 > 비 > 눈", () => {
+    expect(rain.targetSpeed).toBeLessThan(clear.targetSpeed);
+    expect(snow.targetSpeed).toBeLessThan(rain.targetSpeed);
+    expect(snow.targetSpeedDrop).toBeCloseTo(30, 0);
+    expect(snow.pedAvgSpeed).toBeLessThan(clear.pedAvgSpeed);
+  });
+  it("평균 통행속도 감소, 제동거리 증가", () => {
+    expect(snow.avgSpeed).toBeLessThan(clear.avgSpeed);
+    expect(snow.avgBrakeDist).toBeGreaterThan(0);
+    expect(rain.avgBrakeDist).toBeGreaterThan(clear.avgBrakeDist);
+    expect(snow.avgBrakeDist).toBeGreaterThan(rain.avgBrakeDist);
+  });
+  it("위험도 날씨 가중치", () => {
+    expect(clear.riskWeatherFactor).toBe(1);
+    expect(snow.riskWeatherFactor).toBe(1.5);
+  });
+  it("이전 저장본(날씨 없음)은 맑음으로 보정", async () => {
+    const { normalizeScenario } = await import("./config");
+    const c = defaultScenario() as Partial<ReturnType<typeof defaultScenario>>;
+    delete c.weather;
+    expect(normalizeScenario(c as ReturnType<typeof defaultScenario>).weather).toBe("clear");
+  });
+});

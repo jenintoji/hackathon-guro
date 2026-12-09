@@ -9,14 +9,17 @@ import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { VEHICLE_SPECS } from "@/sim/config";
 import { CROSSWALK_WIDTH, OUT_DIR, IN_DIR, rightOf, dist, pointAt } from "@/sim/geometry";
-import { DIR_LABEL, DIRS, type Dir, type Network, type SimEvent, type Turn, type Vec2 } from "@/sim/types";
+import { DIR_LABEL, DIRS, type Dir, type Network, type SimEvent, type Turn, type Vec2, type Weather } from "@/sim/types";
+import { Rng } from "@/sim/rng";
 import { brakeMat, disposePed, leavePed, makePed, makeVehicle, tailMat, updatePed } from "./agents3d";
 import { City } from "./City";
 import { type SimController, useController } from "./controller";
 import { SERIES_COLORS } from "./LineChart";
 import { setNight } from "./night";
+import { groundSurfaceRef, roadSurfaceRef, setWeatherLook, type SurfaceKind } from "./weather";
+
 import { AICrosswalkEquipment, CrosswalkFurniture, PedSignals, SignalPoles } from "./Structures";
-import { asphaltPbr, ENV_HDRI, repeatedGrass, wornPaintTexture, type PbrSet } from "./textures";
+import { asphaltPbr, ENV_HDRI, glowTexture, repeatedGrass, wornPaintTexture, type PbrSet } from "./textures";
 
 export interface ViewOptions {
   showPaths: boolean;
@@ -59,11 +62,11 @@ function shapeFrom(pts: Vec2[]) {
   return s;
 }
 
-function Flat({ pts, color, y = Y, opacity = 1, pbr }: { pts: Vec2[]; color: string; y?: number; opacity?: number; pbr?: PbrSet }) {
+function Flat({ pts, color, y = Y, opacity = 1, pbr, surface }: { pts: Vec2[]; color: string; y?: number; opacity?: number; pbr?: PbrSet; surface?: SurfaceKind }) {
   const geo = useMemo(() => new THREE.ShapeGeometry(shapeFrom(pts)), [pts]);
   return (
     <mesh geometry={geo} rotation={[-Math.PI / 2, 0, 0]} position={[0, y, 0]} receiveShadow>
-      <meshStandardMaterial color={color} map={pbr?.map ?? null} roughnessMap={pbr?.roughnessMap ?? null} normalMap={pbr?.normalMap ?? null} roughness={pbr ? 1 : 0.92} transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} side={THREE.DoubleSide} />
+      <meshStandardMaterial ref={surface === "road" ? roadSurfaceRef : surface === "ground" ? groundSurfaceRef : undefined} color={color} map={pbr?.map ?? null} roughnessMap={pbr?.roughnessMap ?? null} normalMap={pbr?.normalMap ?? null} roughness={pbr ? 1 : 0.92} transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} side={THREE.DoubleSide} />
     </mesh>
   );
 }
@@ -127,6 +130,7 @@ function RoadNetwork({ net }: { net: Network }) {
           color={p.kind === "median" ? "#bdbab2" : "#ffffff"}
           pbr={p.kind === "island" ? grass : p.kind === "median" ? undefined : asphalt}
           y={p.kind === "island" ? 0.16 : p.kind === "median" ? 0.14 : p.kind === "intersection" ? 0.015 : 0.01}
+          surface={p.kind === "island" || p.kind === "median" ? "ground" : "road"}
         />
       ))}
       {marks.map((m, i) => (
@@ -607,6 +611,70 @@ function Picker({ c, onSelect }: { c: SimController; onSelect: (s: Selection) =>
 
 const SUN: [number, number, number] = [120, 190, 80];
 
+/** 날씨별 하늘·안개(가시거리)·조명 */
+const DAY_SKY: Record<Weather, { bg: string; fog: [string, number, number]; sun: number; hemi: number; env: number }> = {
+  clear: { bg: "#cfe0ee", fog: ["#d6e2ec", 320, 1100], sun: 2.6, hemi: 0.55, env: 0.85 },
+  rain: { bg: "#8d97a2", fog: ["#8e98a3", 70, 460], sun: 0.7, hemi: 0.85, env: 0.55 },
+  snow: { bg: "#c3cbd3", fog: ["#ccd3da", 40, 300], sun: 0.9, hemi: 0.95, env: 0.6 },
+};
+const NIGHT_SKY: Record<Weather, { bg: string; fog: [string, number, number] }> = {
+  clear: { bg: "#060a14", fog: ["#0a1020", 260, 950] },
+  rain: { bg: "#0a0e16", fog: ["#121822", 60, 420] },
+  snow: { bg: "#151a22", fog: ["#1e242e", 35, 280] },
+};
+
+/** 비(빗줄기)·눈(눈송이) 효과: 교차로 주변 상자 안에서 떨어지고 바닥에 닿으면 위로 되돌림 */
+const PRECIP_BOX = { w: 260, h: 70 };
+function Precipitation({ kind, night }: { kind: "rain" | "snow"; night: boolean }) {
+  const rain = kind === "rain";
+  const n = rain ? 2600 : 4200;
+  const data = useMemo(() => {
+    const rng = new Rng(kind === "rain" ? 11 : 23);
+    const base = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      base[i * 3] = (rng.next() - 0.5) * PRECIP_BOX.w;
+      base[i * 3 + 1] = rng.next() * PRECIP_BOX.h;
+      base[i * 3 + 2] = (rng.next() - 0.5) * PRECIP_BOX.w;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(rain ? n * 6 : n * 3), 3));
+    geo.userData.base = base;
+    return geo;
+  }, [kind, n, rain]);
+  const ref = useRef<THREE.LineSegments & THREE.Points>(null);
+  const mat = useMemo(
+    () =>
+      rain
+        ? new THREE.LineBasicMaterial({ color: night ? "#7d8ea6" : "#c9d3de", transparent: true, opacity: night ? 0.35 : 0.5, depthWrite: false })
+        : new THREE.PointsMaterial({ color: "#ffffff", size: 0.32, map: glowTexture(), transparent: true, opacity: night ? 0.75 : 0.95, depthWrite: false, sizeAttenuation: true }),
+    [rain, night],
+  );
+  useFrame(({ clock }, dt) => {
+    const step = Math.min(dt, 0.05);
+    const geo = ref.current?.geometry;
+    if (!geo) return;
+    const base = geo.userData.base as Float32Array;
+    const pos = geo.attributes.position.array as Float32Array;
+    const t = clock.elapsedTime;
+    for (let i = 0; i < n; i++) {
+      let y = base[i * 3 + 1] - (rain ? 26 : 1.4) * step;
+      if (y < 0) y += PRECIP_BOX.h;
+      base[i * 3 + 1] = y;
+      const x = base[i * 3];
+      const z = base[i * 3 + 2];
+      if (rain) {
+        pos.set([x, y, z, x + 0.12, y + 0.9, z], i * 6);
+      } else {
+        pos[i * 3] = x + Math.sin(t * 0.8 + i) * 0.4;
+        pos[i * 3 + 1] = y;
+        pos[i * 3 + 2] = z + Math.cos(t * 0.6 + i * 1.3) * 0.4;
+      }
+    }
+    geo.attributes.position.needsUpdate = true;
+  });
+  return rain ? <lineSegments ref={ref} geometry={data} material={mat} frustumCulled={false} renderOrder={8} /> : <points ref={ref} geometry={data} material={mat} frustumCulled={false} renderOrder={8} />;
+}
+
 /** 태양광: 교차로 주변 300m 범위에 그림자 */
 const MOON: [number, number, number] = [-90, 160, -60];
 function SunLight({ position = SUN, intensity = 2.6, color = "#fff4e2" }: { position?: [number, number, number]; intensity?: number; color?: string }) {
@@ -672,15 +740,19 @@ export default function Scene3D({
 }) {
   const net = c.sim.net;
   const night = view.night;
+  const weather = c.applied.weather ?? "clear";
   useEffect(() => setNight(night), [night]);
+  useEffect(() => setWeatherLook(weather, night), [weather, night]);
+  const nightSky = NIGHT_SKY[weather];
+  const daySky = DAY_SKY[weather];
   return (
     <Canvas shadows={view.shadows} camera={{ position: [50, 58, 64], fov: 45, near: 0.5, far: 2500 }} dpr={[1, 2]} gl={{ antialias: true, toneMappingExposure: 1.05 }}>
       {night ? (
         <>
           {/* 야간: 어두운 남색 하늘 + 별 + 약한 달빛, 가로등·창문·전조등이 주 광원 */}
-          <color attach="background" args={["#060a14"]} />
-          <fog attach="fog" args={["#0a1020", 260, 950]} />
-          <Stars radius={700} depth={120} count={2500} factor={5} saturation={0} fade speed={0} />
+          <color attach="background" args={[nightSky.bg]} />
+          <fog attach="fog" args={nightSky.fog} />
+          {weather === "clear" && <Stars radius={700} depth={120} count={2500} factor={5} saturation={0} fade speed={0} />}
           <EnvErrorBoundary fallback={null}>
             <Suspense fallback={null}>
               <Environment files={ENV_HDRI} environmentIntensity={0.06} />
@@ -697,18 +769,20 @@ export default function Scene3D({
       ) : (
         <>
           {/* 맑은 낮: 물리 기반 하늘 + 태양광(그림자) + 실사 도시 HDRI 반사광 (불러오기 실패·로딩 중엔 절차적 환경) */}
-          <color attach="background" args={["#cfe0ee"]} />
-          <fog attach="fog" args={["#d6e2ec", 320, 1100]} />
-          <Sky distance={4500} sunPosition={SUN} turbidity={5} rayleigh={0.9} mieCoefficient={0.004} mieDirectionalG={0.85} />
+          {/* 비·눈: 흐린 회색 하늘, 가까운 안개(가시거리 감소), 약한 햇빛 */}
+          <color attach="background" args={[daySky.bg]} />
+          <fog attach="fog" args={daySky.fog} />
+          {weather === "clear" && <Sky distance={4500} sunPosition={SUN} turbidity={5} rayleigh={0.9} mieCoefficient={0.004} mieDirectionalG={0.85} />}
           <EnvErrorBoundary fallback={<ProceduralEnv />}>
             <Suspense fallback={<ProceduralEnv />}>
-              <Environment files={ENV_HDRI} environmentIntensity={0.85} />
+              <Environment files={ENV_HDRI} environmentIntensity={daySky.env} />
             </Suspense>
           </EnvErrorBoundary>
-          <hemisphereLight args={["#dbe9ff", "#8f8574", 0.55]} />
-          <SunLight />
+          <hemisphereLight args={["#dbe9ff", "#8f8574", daySky.hemi]} />
+          <SunLight intensity={daySky.sun} />
         </>
       )}
+      {weather !== "clear" && <Precipitation kind={weather} night={night} />}
       <City c={c} />
       <RoadNetwork net={net} />
       <CrosswalkFurniture net={net} />
