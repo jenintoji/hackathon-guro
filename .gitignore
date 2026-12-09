@@ -47,3 +47,7 @@ next-env.d.ts
 *.db-journal
 !.env.example
 
+
+# reference materials (large binaries)
+/data/
+
