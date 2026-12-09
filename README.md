@@ -43,5 +43,6 @@ src/
 ## 참고
 
 - Prisma 7은 `migrate dev` 후 클라이언트를 자동 생성하지 않습니다. 스키마 변경 후 `npm run db:generate`를 실행하세요.
-- Next.js 16은 `cacheComponents`가 켜져 있어, DB 조회 컴포넌트는 `await connection()` 후 `<Suspense>`로 감싸야 합니다 (`src/app/page.tsx` 참고).
+- Next.js 16은 `cacheComponents`가 켜져 있어, DB 조회 컴포넌트는 `await connection()` 후 `<Suspense>`로 감싸야 합니다 (`export const dynamic = "force-dynamic"` 사용 불가).
+- 현재 앱 코드는 DB를 사용하지 않습니다. 로컬 SQLite(`dev.db`)는 Vercel 등 서버리스 배포 환경에서 동작하지 않으므로, 배포 시 DB를 쓰려면 호스팅 DB(Postgres 등)를 연결하고 `DATABASE_URL` 환경변수를 설정하세요.
 - PostgreSQL로 바꾸려면 `schema.prisma`의 provider를 `postgresql`로, adapter를 `@prisma/adapter-pg`로 교체하세요.
