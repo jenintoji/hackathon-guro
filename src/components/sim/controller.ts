@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { cloneConfig, defaultScenario, needsRebuild, structureChanged, validateScenario, type ValidationError } from "@/sim/config";
+import { cloneConfig, defaultScenario, normalizeScenario, needsRebuild, structureChanged, validateScenario, type ValidationError } from "@/sim/config";
 import { Simulation } from "@/sim/engine";
 import { SIM_DT, type ScenarioConfig } from "@/sim/types";
 
@@ -28,7 +28,7 @@ export class SimController {
   private lastNotify = 0;
 
   constructor(cfg = defaultScenario()) {
-    this.draft = cloneConfig(cfg);
+    this.draft = normalizeScenario(cloneConfig(cfg));
     this.applied = cloneConfig(cfg);
     this.sim = new Simulation(this.applied);
   }

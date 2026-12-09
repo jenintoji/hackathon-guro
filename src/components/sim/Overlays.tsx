@@ -1,8 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import { DIRS, DIR_LABEL, type Dir, type SignalColor } from "@/sim/types";
 import { type SimController, useController } from "./controller";
-import { LedBoard } from "./LedBoard";
+import { BOARD_CASE_INFO, LedBoard } from "./LedBoard";
 import { LineChart } from "./LineChart";
 import { fmt, fmtTime } from "./ui";
 
@@ -75,7 +76,9 @@ export function SignalOpsCard({ c }: { c: SimController }) {
       </div>
       {(info.extending || info.greenEnd !== info.baseGreen) && info.stage === "G" && (
         <div className="mt-1.5 rounded bg-emerald-950/60 px-2 py-1 text-[11px] text-emerald-300">
-          {info.extending ? `보행자가 남아 초록불을 ${info.extTotal}초 늘렸어요` : `스마트교차로가 초록불을 ${fmt(info.baseGreen, 0)}→${fmt(info.greenEnd, 0)}초로 조정했어요`}
+          {info.extending
+            ? `보행자가 남아 ${info.extDirs.map((x) => `${DIR_LABEL[x.dir]}쪽 +${x.sec}초`).join(", ")} 보행신호를 늘렸어요`
+            : `스마트교차로가 초록불을 ${fmt(info.baseGreen, 0)}→${fmt(info.greenEnd, 0)}초로 조정했어요`}
         </div>
       )}
       <div className="mt-1.5">
@@ -108,7 +111,11 @@ export function ITSCard({ c, onDetail }: { c: SimController; onDetail: () => voi
       icon: "🚶",
       name: "보행신호 자동연장",
       desc: "남은 보행자가 있으면 초록불 연장",
-      status: live.pedExtension.enabled ? (sig.extending ? `지금 연장 중 (+${sig.extTotal}초)` : `연장 ${k.pedExtCount}회`) : "꺼짐",
+      status: live.pedExtension.enabled
+        ? sig.extDirs.length
+          ? `지금 연장 중: ${sig.extDirs.map((x) => `${DIR_LABEL[x.dir]}쪽 +${x.sec}초`).join(", ")}`
+          : `연장 ${k.pedExtCount}회`
+        : "꺼짐",
     },
     { key: "smart" as const, icon: "🚦", name: "스마트교차로", desc: "밀린 방향에 초록불 더 주기", status: live.smart.enabled ? `자동 조정 ${k.smartAdjustCount}회` : "꺼짐" },
     { key: "aiCrosswalk" as const, icon: "📷", name: "AI 횡단보도", desc: "우회전 차·보행자 감지 후 경고", status: live.aiCrosswalk.enabled ? `경고 ${k.aiWarnCount}회` : "꺼짐" },
@@ -148,19 +155,8 @@ export function ITSCard({ c, onDetail }: { c: SimController; onDetail: () => voi
           );
         })}
       </ul>
-      {live.aiCrosswalk.enabled && c.sim.net.boards.length > 0 && (
-        <div className="mt-2 flex items-end justify-around gap-2 rounded-md bg-black/40 p-1.5">
-          {c.sim.net.boards.map((b) => {
-            const st = c.sim.boards.get(b.id);
-            return st ? (
-              <div key={b.id} className="flex flex-col items-center gap-0.5">
-                <span className="text-[9px] text-zinc-400">{b.facing === "vehicle" ? "운전자용 전광판" : "보행자용 전광판"}</span>
-                <LedBoard state={st} size="sm" />
-              </div>
-            ) : null;
-          })}
-        </div>
-      )}
+      {(live.pedExtension.enabled || live.aiCrosswalk.enabled) && <DirCounts c={c} />}
+      {live.aiCrosswalk.enabled && c.sim.net.boards.length > 0 && <BoardPreview c={c} />}
     </Glass>
   );
 }
@@ -185,5 +181,104 @@ export function StatusPill({ c }: { c: SimController }) {
       <span className="text-zinc-400">시나리오 #{c.applied.run.seed}</span>
       <span className="rounded bg-amber-500/20 px-1.5 text-amber-300">가상 데이터</span>
     </Glass>
+  );
+}
+
+/** AI 횡단보도 전광판 미리보기: 교통섬 횡단보도를 하나씩 골라 차량용·보행자용 전광판을 나란히 표시 */
+function BoardPreview({ c }: { c: SimController }) {
+  const [pick, setPick] = useState(0);
+  const net = c.sim.net;
+  const groups = net.crosswalks
+    .map((cw) => ({ cw, boards: net.boards.filter((b) => b.crosswalkId === cw.id) }))
+    .filter((g) => g.boards.length > 0);
+  if (!groups.length) return null;
+  const g = groups[Math.min(pick, groups.length - 1)];
+  const pedType = c.applied.its.aiCrosswalk.pedBoardType;
+  return (
+    <div className="mt-2 rounded-md bg-black/40 p-1.5">
+      {groups.length > 1 && (
+        <div className="mb-1.5 flex gap-1" role="tablist" aria-label="전광판 위치">
+          {groups.map((x, i) => (
+            <button
+              key={x.cw.id}
+              role="tab"
+              aria-selected={x === g}
+              onClick={() => setPick(i)}
+              className={`flex-1 rounded px-1 py-0.5 text-[10px] ${x === g ? "bg-sky-700 text-white" : "bg-white/5 text-zinc-300 hover:bg-white/10"}`}
+            >
+              {DIR_LABEL[x.cw.arm]}쪽
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex items-end justify-center gap-4">
+        {g.boards.map((b) => {
+          const st = c.sim.boards.get(b.id);
+          if (!st) return null;
+          const vehicle = b.facing === "vehicle";
+          return (
+            <div key={b.id} className="flex w-20 flex-col items-center gap-0.5">
+              <span className="whitespace-nowrap text-[9px] text-zinc-400">{vehicle ? "운전자용" : "보행자용"}</span>
+              <LedBoard state={st} pedType={pedType} height={vehicle ? 112 : pedType === 1 ? 56 : 100} />
+              <span className="whitespace-nowrap text-[9px] text-zinc-300">{BOARD_CASE_INFO[String(st.case)]?.level}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** 방향별 현황: 보행신호 연장(지금 연장 중이면 하늘색) · AI 횡단보도 경고 횟수 */
+function DirCounts({ c }: { c: SimController }) {
+  const live = c.applied.its;
+  const k = c.sim.kpi();
+  const active = c.sim.pedExtActive();
+  const slipDirs = new Set(c.sim.net.crosswalks.filter((x) => x.kind === "slip").map((x) => x.arm));
+  return (
+    <table className="mt-2 w-full table-fixed border-separate border-spacing-y-0.5 text-[10px]">
+      <thead>
+        <tr className="text-zinc-400">
+          <th className="w-[38%] text-left font-normal">방향별</th>
+          {DIRS.map((d) => (
+            <th key={d} className="font-normal">
+              {DIR_LABEL[d]}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody className="tabular-nums">
+        {live.pedExtension.enabled && (
+          <tr>
+            <td className="text-zinc-300">보행 연장 (회)</td>
+            {DIRS.map((d) => {
+              const on = active.get(d);
+              return (
+                <td key={d} className="text-center">
+                  <span
+                    className={`inline-block min-w-7 rounded px-1 py-0.5 ${on ? "bg-cyan-400 font-semibold text-black" : "bg-white/5 text-zinc-200"}`}
+                    title={on ? `${DIR_LABEL[d]}쪽 횡단보도 +${on}초 연장 중` : `${DIR_LABEL[d]}쪽 연장 ${live.pedExtension.extendSec[d]}초 설정`}
+                  >
+                    {on ? `+${on}초` : k.byDir[d].pedExtCount}
+                  </span>
+                </td>
+              );
+            })}
+          </tr>
+        )}
+        {live.aiCrosswalk.enabled && (
+          <tr>
+            <td className="text-zinc-300">AI 경고 (회)</td>
+            {DIRS.map((d) => (
+              <td key={d} className="text-center">
+                <span className={`inline-block min-w-7 rounded px-1 py-0.5 ${slipDirs.has(d) ? "bg-white/5 text-zinc-200" : "text-zinc-600"}`} title={slipDirs.has(d) ? undefined : "교통섬 우회전 차로 없음"}>
+                  {slipDirs.has(d) ? k.byDir[d].aiWarn.total : "-"}
+                </span>
+              </td>
+            ))}
+          </tr>
+        )}
+      </tbody>
+    </table>
   );
 }

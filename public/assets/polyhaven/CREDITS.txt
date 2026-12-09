@@ -1,0 +1,4 @@
+Poly Haven (https://polyhaven.com) - CC0 1.0 (public domain)
+- asphalt_02          https://polyhaven.com/a/asphalt_02
+- concrete_pavers_02  https://polyhaven.com/a/concrete_pavers_02
+- museumplein (HDRI)  https://polyhaven.com/a/museumplein

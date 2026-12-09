@@ -132,7 +132,7 @@ describe("engine", () => {
     expect(k.pedStranded).toBeLessThan(off.pedStranded);
   });
 
-  it("보행 연장은 최대 연장시간을 넘지 않는다", () => {
+  it("보행 연장은 방향별 설정 시간을 넘지 않는다", () => {
     const c = short(400);
     c.demand.slowPedRatio = 100;
     c.demand.pedsPerHour = { N: 900, E: 900, S: 900, W: 900 };
@@ -141,7 +141,7 @@ describe("engine", () => {
     while (!sim.finished) {
       sim.step();
       const info = sim.signalInfo();
-      expect(info.extTotal).toBeLessThanOrEqual(c.its.pedExtension.maxTotalSec);
+      expect(info.extTotal).toBeLessThanOrEqual(Math.max(...Object.values(c.its.pedExtension.extendSec)) + 1e-6);
     }
   });
 
@@ -153,6 +153,38 @@ describe("engine", () => {
     const b = runSync(ai).kpi();
     expect(b.slipApproachSpeed).toBeLessThan(a.slipApproachSpeed);
     expect(b.aiWarnCount).toBeGreaterThan(0);
+  });
+
+  it("방향별 집계 합계가 전체 집계와 일치한다 (AI 경고·보행 연장·보행자)", () => {
+    const c = short(600);
+    c.its.aiCrosswalk.enabled = true;
+    c.its.pedExtension.enabled = true;
+    c.its.pedExtension.extendSec = { N: 4, E: 6, S: 0, W: 8 };
+    c.demand.slowPedRatio = 60;
+    const sim = new Simulation(c);
+    let sawLive = false;
+    while (!sim.finished) {
+      sim.step();
+      const info = sim.signalInfo();
+      for (const x of info.extDirs) {
+        sawLive = true;
+        expect(x.sec).toBe(c.its.pedExtension.extendSec[x.dir]);
+        expect(x.dir).not.toBe("S"); // 0초 방향은 연장 안 함
+      }
+    }
+    const k = sim.kpi();
+    const dirs = ["N", "E", "S", "W"] as const;
+    const sum = (f: (d: (typeof dirs)[number]) => number) => dirs.reduce((a, d) => a + f(d), 0);
+    expect(sum((d) => k.byDir[d].aiWarn.total)).toBe(k.aiWarnCount);
+    for (const d of dirs) {
+      const w = k.byDir[d].aiWarn;
+      expect(w.case1 + w.case2 + w.case3 + w.approach).toBe(w.total);
+    }
+    expect(sum((d) => k.byDir[d].pedStranded)).toBe(k.pedStranded);
+    expect(sum((d) => k.byDir[d].pedExtCount)).toBeGreaterThanOrEqual(k.pedExtCount);
+    expect(k.byDir.S.pedExtCount).toBe(0);
+    if (k.pedExtCount > 0) expect(sawLive).toBe(true);
+    expect(k.byDir.S.aiWarn.total).toBe(k.aiWarnCount); // 기본 시나리오는 남쪽만 교통섬
   });
 });
 

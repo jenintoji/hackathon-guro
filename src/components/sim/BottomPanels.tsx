@@ -26,6 +26,7 @@ export function MiniMap({ c }: { c: SimController }) {
   useController(c);
   const sim = c.sim;
   const net = sim.net;
+  const extActive = sim.pedExtActive();
   const R = 70;
   const its = c.applied.its;
   const sigColor = (d: Dir) => {
@@ -36,6 +37,7 @@ export function MiniMap({ c }: { c: SimController }) {
     { c: "#ef4444", l: "신호등", on: true },
     { c: "#338ced", l: "차량 대기열 감지", on: its.smart.enabled },
     { c: "#00a888", l: "보행자 감지", on: its.pedExtension.enabled },
+    { c: "#22d3ee", l: "보행신호 연장 중", on: its.pedExtension.enabled },
     { c: "#d28e05", l: "AI 카메라·전광판", on: its.aiCrosswalk.enabled },
   ];
   return (
@@ -59,9 +61,10 @@ export function MiniMap({ c }: { c: SimController }) {
           {net.polygons.map((p, i) => (
             <polygon key={i} points={p.pts.map((q) => `${q.x},${q.y}`).join(" ")} fill={p.kind === "island" ? "#3f4a37" : p.kind === "median" ? "#52525b" : "#2a2a30"} />
           ))}
-          {net.crosswalks.map((cw) => (
-            <line key={cw.id} x1={cw.a.x} y1={cw.a.y} x2={cw.b.x} y2={cw.b.y} stroke="#71717a" strokeWidth={cw.width} strokeDasharray="0.6 0.6" />
-          ))}
+          {net.crosswalks.map((cw) => {
+            const ext = cw.kind === "main" && extActive.has(cw.arm);
+            return <line key={cw.id} x1={cw.a.x} y1={cw.a.y} x2={cw.b.x} y2={cw.b.y} stroke={ext ? "#22d3ee" : "#71717a"} strokeWidth={cw.width} strokeDasharray={ext ? undefined : "0.6 0.6"} />;
+          })}
           {its.smart.enabled &&
             net.detectZones
               .filter((z) => z.kind === "smart")

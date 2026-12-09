@@ -100,9 +100,9 @@ export function defaultScenario(): ScenarioConfig {
       pedFlash: 10,
     },
     its: {
-      pedExtension: { enabled: false, checkBefore: 2, minPeds: 1, stepSec: 3, maxTotalSec: 12, maxCount: 4 },
+      pedExtension: { enabled: false, extendSec: { N: 5, E: 5, S: 5, W: 5 } },
       smart: { enabled: false, interval: 2, queueThreshold: 6, minGreen: 25, maxGreen: 55, stepSec: 3, gapOut: true },
-      aiCrosswalk: { enabled: false, detectRange: 60, speedLimit: 30, ttcThreshold: 3, slowCommand: true, compliance: 85 },
+      aiCrosswalk: { enabled: false, detectRange: 60, speedLimit: 30, ttcThreshold: 3, slowCommand: true, compliance: 85, pedBoardType: 1 },
     },
     run: { seed: 20261209, duration: 900, warmup: 120, maxVehicles: 400, maxPeds: 250 },
   };
@@ -113,6 +113,14 @@ export function defaultScenario(): ScenarioConfig {
 /** 실행 중 바꾸면 처음부터 다시 시작해야 하는 설정인지 (도로 모양·시나리오 번호·준비 시간) */
 export function needsRebuild(a: ScenarioConfig, b: ScenarioConfig): boolean {
   return structureChanged(a, b) || a.run.seed !== b.run.seed || a.run.warmup !== b.run.warmup;
+}
+
+/** 이전 버전으로 저장된 설정을 현재 구조로 보정 (예: 보행 연장 방향별 시간) */
+export function normalizeScenario(c: ScenarioConfig): ScenarioConfig {
+  const pe = c.its.pedExtension as Partial<ScenarioConfig["its"]["pedExtension"]>;
+  if (!pe.extendSec) c.its.pedExtension = { enabled: !!pe.enabled, extendSec: { N: 5, E: 5, S: 5, W: 5 } };
+  if (c.its.aiCrosswalk.pedBoardType !== 2) c.its.aiCrosswalk.pedBoardType = 1;
+  return c;
 }
 
 export function cloneConfig<T>(c: T): T {
@@ -175,6 +183,10 @@ export function validateScenario(c: ScenarioConfig): ValidationError[] {
     push("signal.pedGreen", `보행 녹색+점멸(${s.pedGreen + s.pedFlash}초)이 직진 녹색시간(${Math.min(s.nsGreen, s.ewGreen)}초)을 초과합니다.`);
   }
 
+  for (const d of DIRS) {
+    const v = c.its.pedExtension.extendSec[d];
+    if (!(v >= 0 && v <= 20)) push(`its.pedExtension.extendSec.${d}`, `보행신호 자동연장: ${DIR_LABEL[d]}쪽 연장 시간은 0~20초여야 합니다.`);
+  }
   const sm = c.its.smart;
   if (sm.enabled && !(sm.minGreen <= Math.min(s.nsGreen, s.ewGreen) && sm.maxGreen >= Math.max(s.nsGreen, s.ewGreen)))
     push("its.smart", "스마트교차로: 최소 녹색 ≤ 기본 녹색 ≤ 최대 녹색 조건을 만족해야 합니다.");

@@ -245,18 +245,23 @@ export function ITSSettings({ c }: { c: SimController }) {
   const hasSlip = Object.values(d.intersection.approaches).some((a) => a.channelized);
   return (
     <>
-      <Section title="🚶 보행신호 자동연장">
-        <Help>보행자 초록불이 끝날 때 아직 건너는 사람이 있으면, 정해진 한도 안에서 초록불을 자동으로 늘려 줍니다.</Help>
+      <Section title="보행신호 자동연장">
+        <Help>보행자 초록불이 끝날 때까지 다 건너지 못한 사람이 있으면, 그 횡단보도 방향에 정한 시간만큼 초록불을 늘려 줍니다. 0초로 두면 그 방향은 늘리지 않아요.</Help>
         <Toggle label="사용" checked={its.pedExtension.enabled} onChange={(v) => up((x) => void (x.its.pedExtension.enabled = v))} />
-        <NumberField label="한 번에 늘리는 시간" unit="초" min={1} max={10} value={its.pedExtension.stepSec} onChange={(v) => up((x) => void (x.its.pedExtension.stepSec = v))} />
-        <NumberField label="최대로 늘릴 수 있는 시간" unit="초" min={1} max={30} value={its.pedExtension.maxTotalSec} onChange={(v) => up((x) => void (x.its.pedExtension.maxTotalSec = v))} />
-        <Advanced>
-          <NumberField label="끝나기 몇 초 전에 확인할지" unit="초" min={1} max={10} value={its.pedExtension.checkBefore} onChange={(v) => up((x) => void (x.its.pedExtension.checkBefore = v))} />
-          <NumberField label="몇 명 이상 남으면 늘릴지" unit="명" min={1} max={20} value={its.pedExtension.minPeds} onChange={(v) => up((x) => void (x.its.pedExtension.minPeds = v))} />
-          <NumberField label="최대 연장 횟수" unit="회" min={1} max={10} value={its.pedExtension.maxCount} onChange={(v) => up((x) => void (x.its.pedExtension.maxCount = v))} />
-        </Advanced>
+        {DIRS.map((dir) => (
+          <NumberField
+            key={dir}
+            label={`${DIR_LABEL[dir]}쪽 횡단보도 연장`}
+            unit="초"
+            min={0}
+            max={20}
+            value={its.pedExtension.extendSec[dir]}
+            error={err(`its.pedExtension.extendSec.${dir}`)}
+            onChange={(v) => up((x) => void (x.its.pedExtension.extendSec[dir] = v))}
+          />
+        ))}
       </Section>
-      <Section title="🚦 스마트교차로">
+      <Section title="스마트교차로">
         <Help>방향별로 줄 선 차량을 감지해서, 많이 밀린 방향은 초록불을 늘리고 차가 없는 방향은 일찍 끝냅니다. 보행자 신호 시간은 항상 지켜져요.</Help>
         <Toggle label="사용" checked={its.smart.enabled} onChange={(v) => up((x) => void (x.its.smart.enabled = v))} />
         <NumberField label="이만큼 밀리면 초록불 늘리기" unit="대" min={1} max={40} value={its.smart.queueThreshold} onChange={(v) => up((x) => void (x.its.smart.queueThreshold = v))} />
@@ -268,9 +273,19 @@ export function ITSSettings({ c }: { c: SimController }) {
           <NumberField label="확인 주기" unit="초" min={1} max={10} value={its.smart.interval} onChange={(v) => up((x) => void (x.its.smart.interval = v))} />
         </Advanced>
       </Section>
-      <Section title="📷 AI 횡단보도">
+      <Section title="AI 횡단보도">
         <Help>교통섬 우회전 차로의 횡단보도에서 다가오는 차와 보행자를 감지해 전광판으로 경고합니다. {!hasSlip && <span className="text-amber-400">먼저 도로 설정에서 교통섬 우회전 차로를 만들어 주세요.</span>}</Help>
         <Toggle label="사용" checked={its.aiCrosswalk.enabled} onChange={(v) => up((x) => void (x.its.aiCrosswalk.enabled = v))} />
+        <div className="text-[11px] text-zinc-400">보행자용 전광판 형태</div>
+        <Segmented
+          label="보행자용 전광판 형태"
+          options={[
+            { id: "1", label: "정사각형 (TYPE 1)" },
+            { id: "2", label: "세로형 (TYPE 2)" },
+          ]}
+          value={String(its.aiCrosswalk.pedBoardType) as "1" | "2"}
+          onChange={(v) => up((x) => void (x.its.aiCrosswalk.pedBoardType = v === "2" ? 2 : 1))}
+        />
         <NumberField label="과속으로 보는 속도" unit="km/h" min={10} max={60} value={its.aiCrosswalk.speedLimit} onChange={(v) => up((x) => void (x.its.aiCrosswalk.speedLimit = v))} />
         <NumberField label="경고를 따르는 운전자" unit="%" min={0} max={100} value={its.aiCrosswalk.compliance} onChange={(v) => up((x) => void (x.its.aiCrosswalk.compliance = v))} />
         <Advanced>

@@ -1,15 +1,14 @@
 "use client";
 
-import { Html } from "@react-three/drei";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { add, mul, norm, sub } from "@/sim/geometry";
-import type { Network, SignalColor, SignalPole, Vec2 } from "@/sim/types";
+import type { BoardState, Network, SignalColor, SignalPole, Vec2 } from "@/sim/types";
 import { type SimController, useController } from "./controller";
-import { LedBoard } from "./LedBoard";
+import { boardSize, drawBoard, preloadBoards, type PedBoardType } from "./LedBoard";
 import type { Selection } from "./Scene3D";
-import { ledTexture, pedFigureTexture, signTexture } from "./textures";
+import { pedFigureTexture, signTexture } from "./textures";
 
 // 국내 교차로 시설물 형태를 단순화한 모델
 // - 차량 신호: 건너편 우측 보도의 지주 + 가로형 암 + 횡형 4색(적·황·녹색 좌회전 화살표·녹) 신호등
@@ -301,7 +300,7 @@ export function PedSignals({ c, net }: { c: SimController; net: Network }) {
 }
 
 /** AI 횡단보도 설치물: 설치(활성화)했을 때만 나타남 */
-export function AICrosswalkEquipment({ c, net, showBoards }: { c: SimController; net: Network; showBoards: boolean }) {
+export function AICrosswalkEquipment({ c, net }: { c: SimController; net: Network }) {
   useController(c); // 0.5초마다 전광판 표출 갱신
   if (!c.applied.its.aiCrosswalk.enabled) return null;
   return (
@@ -334,34 +333,56 @@ export function AICrosswalkEquipment({ c, net, showBoards }: { c: SimController;
       })}
       {net.boards.map((b) => {
         const st = c.sim.boards.get(b.id);
-        if (!st) return null;
-        const tex = ledTexture(st);
-        const vehicle = b.facing === "vehicle";
-        const W = vehicle ? 0.95 : 0.7;
-        const H = vehicle ? 1.7 : 1.0;
-        return b.mounts.map((m, mi) => {
-          const pos = add(m.pos, mul(norm(m.face), 0.16)); // 지주 앞면에 부착
-          return (
-            <group key={`${b.id}-${mi}`} position={[pos.x, m.height, pos.y]} rotation={[0, rotOf(m.face), 0]}>
-              <mesh material={housingMat}>
-                <boxGeometry args={[W + 0.1, H + 0.1, 0.16]} />
-              </mesh>
-              <mesh position={[0, 0, 0.085]}>
-                <planeGeometry args={[W, H]} />
-                <meshBasicMaterial map={tex} toneMapped={false} />
-              </mesh>
-              {showBoards && mi === 0 && (
-                <Html position={[0, H / 2 + 1.4, 0]} center distanceFactor={60} zIndexRange={[10, 0]}>
-                  <div className="pointer-events-none scale-[0.9]">
-                    <LedBoard state={st} size="sm" />
-                  </div>
-                </Html>
-              )}
-            </group>
-          );
-        });
+        return st ? <BoardScreens key={b.id} board={b} state={st} pedType={c.applied.its.aiCrosswalk.pedBoardType} /> : null;
       })}
     </group>
+  );
+}
+
+/** 전광판 한 개(같은 내용을 여러 면에 부착): 원본 GIF 프레임을 캔버스 텍스처로 재생 */
+function BoardScreens({ board, state, pedType }: { board: Network["boards"][number]; state: BoardState; pedType: PedBoardType }) {
+  const { px, m } = boardSize(board.facing, pedType);
+  const [pw, ph] = px;
+  const tex = useMemo(() => {
+    preloadBoards();
+    const cv = document.createElement("canvas");
+    cv.width = pw;
+    cv.height = ph;
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    return t;
+  }, [pw, ph]);
+  useEffect(() => () => tex.dispose(), [tex]);
+  const sig = useRef("");
+  const screen = useRef<THREE.Mesh>(null);
+  useFrame(() => {
+    const map = (screen.current?.material as THREE.MeshBasicMaterial | undefined)?.map;
+    if (!map) return;
+    const next = drawBoard((map.image as HTMLCanvasElement).getContext("2d")!, state, pedType, performance.now(), sig.current);
+    if (next !== sig.current) {
+      sig.current = next;
+      map.needsUpdate = true;
+    }
+  });
+  const [W, H] = m;
+  return (
+    <>
+      {board.mounts.map((mt, mi) => {
+        const pos = add(mt.pos, mul(norm(mt.face), 0.16)); // 지주 앞면에 부착
+        return (
+          <group key={mi} position={[pos.x, mt.height, pos.y]} rotation={[0, rotOf(mt.face), 0]}>
+            <mesh material={housingMat} castShadow>
+              <boxGeometry args={[W + 0.08, H + 0.08, 0.14]} />
+            </mesh>
+            <mesh ref={mi === 0 ? screen : undefined} position={[0, 0, 0.075]}>
+              <planeGeometry args={[W, H]} />
+              <meshBasicMaterial map={tex} toneMapped={false} />
+            </mesh>
+          </group>
+        );
+      })}
+    </>
   );
 }
 

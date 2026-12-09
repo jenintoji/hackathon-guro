@@ -2,33 +2,32 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cloneConfig, defaultScenario } from "@/sim/config";
-import { RISK_WEIGHTS } from "@/sim/engine";
-import { DIR_LABEL, ENGINE_VERSION, KPI_VERSION, TURN_LABEL, VEHICLE_LABEL } from "@/sim/types";
+import { DIR_LABEL, ENGINE_VERSION, TURN_LABEL, VEHICLE_LABEL } from "@/sim/types";
 import { AlertsPanel, GradePanel, MiniMap, VolumePanel } from "./BottomPanels";
-import { ComparePanel } from "./ComparePanel";
+import { AnalysisPage } from "./AnalysisPage";
+import { Icon, type IconName } from "./icons";
 import { SimController, SPEEDS, useController } from "./controller";
-import { KPI_DEFS, RISK_LABEL } from "./kpiDefs";
 import { Glass, ITSCard, SignalOpsCard, SignalStrip, StatusPill } from "./Overlays";
 import Scene3D, { type CameraApi, type Selection, type ViewOptions } from "./Scene3D";
 import { ITSSettings, RoadSettings, RunSettings, SignalSettings, TrafficSettings } from "./SettingsPanel";
-import { deleteProject, downloadJSON, listProjects, newProject, saveProject, snapshotScenario, type Project, type SavedComparison } from "./storage";
+import { deleteProject, downloadJSON, listProjects, newProject, saveProject, snapshotScenario, type Project } from "./storage";
 import { Badge, Button, fmt, fmtTime } from "./ui";
 
 const LAST_KEY = "its-sim.lastProject";
 
 type DrawerId = "road" | "traffic" | "signal" | "its" | "run" | "project";
-type ModalId = "compare" | "kpi" | "help" | null;
-type NavId = DrawerId | "compare" | "kpi";
+type ModalId = "help" | null;
+type PageId = "live" | "analysis";
+type NavId = DrawerId | "kpi";
 
-const NAV: { id: NavId; icon: string; label: string; title: string; errPrefix?: string }[] = [
-  { id: "road", icon: "🛣️", label: "도로", title: "도로 모양 설정", errPrefix: "intersection" },
-  { id: "traffic", icon: "🚗", label: "교통량", title: "차량·보행자 수", errPrefix: "demand" },
-  { id: "signal", icon: "🚦", label: "신호", title: "신호 시간 설정", errPrefix: "signal" },
-  { id: "its", icon: "📡", label: "ITS", title: "ITS 시스템 세부 설정", errPrefix: "its" },
-  { id: "compare", icon: "⚖️", label: "효과 비교", title: "ITS 적용 전후 비교" },
-  { id: "kpi", icon: "📋", label: "전체 지표", title: "전체 지표와 계산 방법" },
-  { id: "run", icon: "⏱️", label: "실행 조건", title: "실행 조건", errPrefix: "run" },
-  { id: "project", icon: "💾", label: "저장", title: "저장·불러오기" },
+const NAV: { id: NavId; icon: IconName; label: string; title: string; errPrefix?: string }[] = [
+  { id: "road", icon: "road", label: "도로", title: "도로 모양 설정", errPrefix: "intersection" },
+  { id: "traffic", icon: "car", label: "교통량", title: "차량·보행자 수", errPrefix: "demand" },
+  { id: "signal", icon: "signal", label: "신호", title: "신호 시간 설정", errPrefix: "signal" },
+  { id: "its", icon: "its", label: "ITS", title: "ITS 시스템 세부 설정", errPrefix: "its" },
+  { id: "kpi", icon: "chart", label: "통계·분석", title: "통계·분석 탭으로 이동" },
+  { id: "run", icon: "clock", label: "실행 조건", title: "실행 조건", errPrefix: "run" },
+  { id: "project", icon: "save", label: "저장", title: "저장·불러오기" },
 ];
 
 const VIEW_TOGGLES = [
@@ -36,9 +35,10 @@ const VIEW_TOGGLES = [
   ["showQueue", "막히는 구간 색칠"],
   ["showRisk", "위험 상황 표시"],
   ["showZones", "ITS 감지 영역"],
-  ["showBoards", "전광판 내용 크게 보기"],
   ["showPaths", "차량 이동 경로 (상세)"],
-  ["glow", "야경 빛 번짐 효과 (느리면 끄기)"],
+  ["shadows", "그림자 (느리면 끄기)"],
+  ["realistic", "사실적 효과 (느리면 끄기)"],
+  ["aiHud", "AI 인식 표시 (감지 박스·연결선)"],
 ] as const;
 
 const CAMERAS = [
@@ -62,8 +62,9 @@ export default function SimulatorApp() {
   useController(c);
   const [drawer, setDrawer] = useState<DrawerId | null>(null);
   const [modal, setModal] = useState<ModalId>(null);
+  const [page, setPage] = useState<PageId>("live");
   const [selection, setSelection] = useState<Selection>(null);
-  const [view, setView] = useState<ViewOptions>({ showPaths: false, showZones: true, showBoards: false, showQueue: true, showRisk: true, showFlow: true, glow: true });
+  const [view, setView] = useState<ViewOptions>({ showPaths: false, showZones: true, showQueue: true, showRisk: true, showFlow: true, shadows: true, realistic: true, aiHud: true });
   const [viewMenu, setViewMenu] = useState(false);
   const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string; snapshot?: string } | null>(null);
   const camera = useRef<CameraApi | null>(null);
@@ -89,11 +90,6 @@ export default function SimulatorApp() {
     setProject(p);
     persist(p);
   };
-  const saveComparison = (cmp: SavedComparison) => {
-    const p = { ...project, comparisons: [cmp, ...project.comparisons].slice(0, 20) };
-    setProject(p);
-    persist(p);
-  };
   const loadProject = (p: Project) => {
     setProject(p);
     localStorage.setItem(LAST_KEY, p.id);
@@ -107,10 +103,13 @@ export default function SimulatorApp() {
   const running = c.state === "running";
   const unsaved = saveMsg?.ok && saveMsg.snapshot !== JSON.stringify(c.draft);
   const navClick = (id: NavId) => {
-    if (id === "compare" || id === "kpi") {
-      setModal(id);
+    if (id === "kpi") {
+      setPage("analysis");
       setDrawer(null);
-    } else setDrawer(drawer === id ? null : id);
+    } else {
+      setPage("live");
+      setDrawer(drawer === id ? null : id);
+    }
   };
   const drawerDef = NAV.find((n) => n.id === drawer);
 
@@ -121,18 +120,39 @@ export default function SimulatorApp() {
         <span className="whitespace-nowrap text-sm font-bold tracking-tight">AI 스마트교차로 시뮬레이터</span>
         <Badge tone="amber">가상 시뮬레이션</Badge>
         <span className="max-w-40 truncate text-xs text-zinc-400">{project.name}</span>
+        <div className="flex overflow-hidden rounded-md border border-zinc-700" role="tablist" aria-label="화면">
+          {(
+            [
+              ["live", "실시간 현황"],
+              ["analysis", "통계·분석"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={page === id}
+              onClick={() => {
+                setPage(id);
+                setDrawer(null);
+              }}
+              className={`whitespace-nowrap px-3 py-1 text-[12px] ${page === id ? "bg-sky-700 text-white" : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <div className="mx-auto flex items-center gap-2">
           {running ? (
             <Button onClick={() => c.pause()} variant="primary" className="w-24 whitespace-nowrap py-1.5">
-              ⏸ 일시정지
+              <Icon name="pause" size={14} className="mr-1 inline -mt-0.5" />일시정지
             </Button>
           ) : (
             <Button onClick={() => c.start()} variant="primary" className="w-24 whitespace-nowrap py-1.5" disabled={c.errors.length > 0} title={c.errors.length ? "설정 오류를 먼저 고쳐 주세요" : undefined}>
-              ▶ {c.state === "paused" ? "계속" : c.state === "finished" ? "다시 시작" : "시작"}
+              <Icon name="play" size={14} className="mr-1 inline -mt-0.5" />{c.state === "paused" ? "계속" : c.state === "finished" ? "다시 시작" : "시작"}
             </Button>
           )}
           <Button onClick={() => c.reset()} className="whitespace-nowrap py-1.5">
-            ⟲ 처음부터
+            <Icon name="reset" size={14} className="mr-1 inline -mt-0.5" />처음부터
           </Button>
           <div className="flex overflow-hidden rounded border border-zinc-700" role="group" aria-label="재생 속도">
             {SPEEDS.map((s) => (
@@ -163,7 +183,7 @@ export default function SimulatorApp() {
         {/* 좌측 아이콘 메뉴 */}
         <nav className="flex w-[68px] shrink-0 flex-col items-center gap-1 border-r border-zinc-800 bg-[#121317] py-2" aria-label="메뉴">
           {NAV.map((n) => {
-            const active = drawer === n.id || modal === n.id;
+            const active = n.id === "kpi" ? page === "analysis" : drawer === n.id;
             const hasErr = !!n.errPrefix && c.errors.some((e) => e.field.startsWith(n.errPrefix!));
             return (
               <button
@@ -173,9 +193,7 @@ export default function SimulatorApp() {
                 title={n.title}
                 className={`relative flex w-14 flex-col items-center gap-0.5 rounded-md py-1.5 text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${active ? "bg-sky-900/60 text-sky-200" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"}`}
               >
-                <span className="text-lg leading-none" aria-hidden>
-                  {n.icon}
-                </span>
+                <Icon name={n.icon} />
                 {n.label}
                 {hasErr && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-red-500" aria-label="오류 있음" />}
               </button>
@@ -183,6 +201,11 @@ export default function SimulatorApp() {
           })}
         </nav>
 
+        {page === "analysis" ? (
+          <div className="min-w-0 flex-1">
+            <AnalysisPage c={c} />
+          </div>
+        ) : (
         <div className="flex min-w-0 flex-1 flex-col">
           <main className="relative min-h-0 flex-1 overflow-hidden">
             <Scene3D c={c} view={view} selection={selection} onSelect={setSelection} cameraApi={camera} />
@@ -229,7 +252,7 @@ export default function SimulatorApp() {
                   <StatusPill c={c} />
                   <div className="pointer-events-auto relative">
                     <Button onClick={() => setViewMenu(!viewMenu)} className="whitespace-nowrap bg-zinc-950/80 py-1.5" aria-expanded={viewMenu}>
-                      👁 보기·시점 ▾
+                      <Icon name="eye" size={14} className="mr-1 inline -mt-0.5" />보기·시점 ▾
                     </Button>
                     {viewMenu && (
                       <Glass className="absolute bottom-9 left-0 w-56">
@@ -262,24 +285,13 @@ export default function SimulatorApp() {
           <section className="grid h-[248px] shrink-0 grid-cols-[1fr_1.5fr_1fr_1fr] gap-2 border-t border-zinc-800 bg-[#0c0d10] p-2" aria-label="분석">
             <MiniMap c={c} />
             <VolumePanel c={c} />
-            <GradePanel c={c} onDetail={() => setModal("kpi")} />
+            <GradePanel c={c} onDetail={() => setPage("analysis")} />
             <AlertsPanel c={c} />
           </section>
         </div>
+        )}
       </div>
 
-      {modal === "compare" && (
-        <Modal title="ITS 적용 전후 효과 비교" onClose={() => setModal(null)} wide>
-          <div className="h-[70vh] overflow-y-auto">
-            <ComparePanel c={c} onSave={saveComparison} saved={project.comparisons} />
-          </div>
-        </Modal>
-      )}
-      {modal === "kpi" && (
-        <Modal title="전체 지표와 계산 방법" onClose={() => setModal(null)} wide>
-          <KpiTable c={c} />
-        </Modal>
-      )}
       {modal === "help" && (
         <Modal title="사용 방법" onClose={() => setModal(null)}>
           <ol className="flex list-decimal flex-col gap-1.5 pl-4 text-xs leading-relaxed text-zinc-300">
@@ -287,7 +299,7 @@ export default function SimulatorApp() {
             <li>왼쪽 위 카드에서 ITS 시스템을 켜고 끄면 실행 중에도 바로 반영돼요. AI 횡단보도를 켜면 교통섬에 전광판·카메라가 설치돼요.</li>
             <li>왼쪽 메뉴에서 교통량(평상시·출근·퇴근)과 신호 시간을 바꾸면 화면에 바로 반영돼요. 도로 모양을 바꾸면 교차로를 새로 만들어요.</li>
             <li>3D 화면은 드래그로 회전, 오른쪽 드래그로 이동, 휠로 확대해요. 차·보행자·신호등을 클릭하면 상태가 보여요.</li>
-            <li>&apos;효과 비교&apos;에서 같은 교통 상황으로 ITS를 켰을 때와 껐을 때를 비교할 수 있어요.</li>
+            <li>왼쪽 위 그래프·지표는 ITS를 켜고 끌 때마다 바뀌는 흐름을 보여 줘요. 정확히 비교하려면 같은 조건에서 처음부터 다시 실행해 보세요.</li>
           </ol>
           <div className="mt-3 rounded border border-amber-900/60 bg-amber-950/30 p-2 text-[11px] leading-relaxed text-amber-300">
             모든 결과는 가상 시뮬레이션 결과예요. 위험 점수는 실제 사고 확률이 아니며, AI 횡단보도는 실제 영상 AI가 아닌 규칙 기반 가상 감지입니다.
@@ -329,53 +341,6 @@ function ErrorBar({ c }: { c: SimController }) {
         </Button>
       </div>
     </Glass>
-  );
-}
-
-function KpiTable({ c }: { c: SimController }) {
-  useController(c);
-  const k = c.sim.kpi();
-  const groups = [
-    ["traffic", "차량 흐름"],
-    ["ped", "보행자"],
-    ["safety", "안전 (가상)"],
-    ["its", "ITS 작동"],
-  ] as const;
-  return (
-    <div className="max-h-[70vh] overflow-y-auto">
-      <p className="mb-2 text-[11px] text-zinc-400">
-        {c.sim.t < c.applied.run.warmup ? `아직 준비 시간이라 집계 전이에요 (${fmt(c.applied.run.warmup - c.sim.t, 0)}초 남음).` : `시작 후 준비 시간 ${c.applied.run.warmup}초를 뺀 ${fmt(k.measuredTime, 0)}초 동안의 결과예요.`} · 계산 버전 {KPI_VERSION}
-      </p>
-      {c.sim.liveChanges.length > 0 && (
-        <p className="mb-2 rounded border border-amber-900/60 bg-amber-950/30 px-2 py-1 text-[11px] text-amber-300">
-          실행 도중 설정을 {c.sim.liveChanges.length}번 바꿨어요 (마지막 {fmtTime(c.sim.liveChanges[c.sim.liveChanges.length - 1])}). 아래 결과에는 바뀌기 전·후가 섞여 있어요. 정확히 비교하려면 &apos;효과 비교&apos;를 쓰세요.
-        </p>
-      )}
-      {groups.map(([g, title]) => (
-        <table key={g} className="mb-3 w-full text-[11px]">
-          <caption className="mb-1 text-left text-xs font-semibold text-zinc-200">{title}</caption>
-          <tbody>
-            {KPI_DEFS.filter((d) => d.group === g).map((d) => (
-              <tr key={d.key} className="border-t border-zinc-800">
-                <td className="w-56 py-1 text-zinc-200">
-                  {d.label} <span className="text-[10px] text-zinc-500">({d.term})</span>
-                </td>
-                <td className="w-28 whitespace-nowrap text-right tabular-nums text-zinc-50">
-                  {fmt(k[d.key] as number, d.digits)} <span className="text-zinc-500">{d.unit}</span>
-                </td>
-                <td className="pl-4 text-zinc-400">{d.formula}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ))}
-      <p className="text-[11px] text-zinc-500">
-        위험 점수 가중치:{" "}
-        {Object.entries(RISK_WEIGHTS)
-          .map(([kk, w]) => `${RISK_LABEL[kk] ?? kk} ×${w}`)
-          .join(" · ")}
-      </p>
-    </div>
   );
 }
 
@@ -446,7 +411,7 @@ function ProjectDrawer({
                   {p.name} {p.id === project.id && <Badge tone="sky">현재</Badge>}
                 </div>
                 <div className="text-[10px] text-zinc-500">
-                  시나리오 {p.scenarios.length} · 비교 {p.comparisons.length}
+                  시나리오 {p.scenarios.length}
                 </div>
               </div>
               <div className="flex shrink-0 gap-1">

@@ -80,11 +80,8 @@ export interface SignalConfig {
 
 export interface PedExtensionConfig {
   enabled: boolean;
-  checkBefore: number; // 점멸 종료 n초 전 판단
-  minPeds: number; // 잔류 보행자 기준 수
-  stepSec: number; // 1회 연장시간
-  maxTotalSec: number; // 최대 연장시간
-  maxCount: number; // 최대 연장 횟수
+  /** 횡단보도 방향별 연장 시간 [s] (0 = 해당 방향 연장 안 함) */
+  extendSec: Record<Dir, number>;
 }
 
 export interface SmartIntersectionConfig {
@@ -104,6 +101,8 @@ export interface AICrosswalkConfig {
   ttcThreshold: number; // TTC 위험 기준 [s]
   slowCommand: boolean; // 차량 감속 명령
   compliance: number; // 경고 준수율 %
+  /** 보행자용 전광판 형태: 1 = 정사각형(400×400), 2 = 세로형(400×720) */
+  pedBoardType: 1 | 2;
 }
 
 export interface ITSConfig {

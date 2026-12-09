@@ -45,6 +45,7 @@ export const RISK_WEIGHTS: Record<string, number> = {
 };
 
 const KMH = 1 / 3.6;
+const PED_EXT_CHECK = 2; // 보행 점멸 종료 n초 전에 남은 보행자 확인
 const PED_GAP_NORMAL = 4.0; // 보행자 수락 간격 [s]
 const PED_GAP_RISKY = 1.6;
 
@@ -88,6 +89,33 @@ interface PedExt extends Pedestrian {
   inWarmup: boolean;
 }
 
+/** AI 횡단보도 경고 종류별 횟수 */
+export interface AIWarnCounts {
+  case1: number; // 과속 + 보행자 (최고 위험)
+  case2: number; // 과속 경고
+  case3: number; // 보행자 주의 · 일시정지
+  approach: number; // 보행자용: 차량 접근중
+  total: number;
+}
+
+/** 방향(접근로·횡단보도)별 집계 */
+export interface DirStats {
+  inflow: number; // 대/시
+  throughput: number; // 대/시
+  avgWait: number; // 초/대
+  maxQueue: number; // 대
+  pedArrived: number; // 명
+  pedCompleted: number; // 명
+  pedAvgWait: number; // 초/명
+  pedStranded: number; // 회
+  pedExtCount: number; // 회
+  pedExtTotal: number; // 초
+  aiWarn: AIWarnCounts;
+}
+
+const emptyWarn = (): AIWarnCounts => ({ case1: 0, case2: 0, case3: 0, approach: 0, total: 0 });
+const perDir = <T>(make: () => T) => ({ N: make(), E: make(), S: make(), W: make() }) as Record<Dir, T>;
+
 export interface KPIResult {
   simTime: number;
   measuredTime: number;
@@ -119,6 +147,7 @@ export interface KPIResult {
   hardBrakes: number;
   throughputByDir: Record<Dir, number>;
   maxQueueByDir: Record<Dir, number>;
+  byDir: Record<Dir, DirStats>;
   activeVehicles: number;
   activePeds: number;
 }
@@ -155,7 +184,7 @@ export class Simulation {
   greenEnd = 0;
   pedWalkEnd = 0;
   pedFlashEnd = 0;
-  private phaseExt = { count: 0, total: 0, failed: false, active: false };
+  private phaseExt = { count: 0, total: 0, base: 0, done: new Set<Dir>(), active: false };
   private smartNextCheck = 0;
   private prevPedSignal = new Map<string, PedSignal>();
 
@@ -195,7 +224,10 @@ export class Simulation {
     slipZoneRisk: 0,
     throughputByDir: { N: 0, E: 0, S: 0, W: 0 } as Record<Dir, number>,
     maxQueueByDir: { N: 0, E: 0, S: 0, W: 0 } as Record<Dir, number>,
+    dir: perDir(() => ({ spawned: 0, waitSum: 0, waitCount: 0, pedArrived: 0, pedCompleted: 0, pedWaitSum: 0, pedStarted: 0, pedStranded: 0, pedExtCount: 0, pedExtTotal: 0, aiWarn: emptyWarn() })),
   };
+  /** 지금 신호에서 보행 연장 중인 횡단보도 방향과 연장 시간 [s] */
+  pedExtLive = new Map<Dir, number>();
   private win = { spawned: 0, exited: 0, distSum: 0, timeSum: 0, pedWaitSum: 0, pedStarted: 0, start: 0 };
   queueByDir: Record<Dir, number> = { N: 0, E: 0, S: 0, W: 0 };
 
@@ -246,6 +278,7 @@ export class Simulation {
       if (cur.peds.length && !this.phaseExt.active && this.stageT < this.pedFlashEnd) {
         this.pedWalkEnd = s.pedGreen;
         this.pedFlashEnd = s.pedGreen + s.pedFlash;
+        this.phaseExt.base = this.pedFlashEnd;
       }
       // 안전: 보행 신호는 평행 차량 녹색 안에서 끝나야 함
       this.greenEnd = Math.max(this.greenEnd, this.pedFlashEnd);
@@ -304,6 +337,12 @@ export class Simulation {
   }
 
   /** 신호 표시용 남은 시간 */
+  /** 지금 보행신호가 연장된 상태로 켜져 있는 횡단보도 방향 → 연장 시간 [s] */
+  pedExtActive(): Map<Dir, number> {
+    if (this.stage !== "G" || this.stageT >= this.pedFlashEnd) return new Map();
+    return new Map(this.pedExtLive);
+  }
+
   signalInfo() {
     const ph = this.phase;
     const remain =
@@ -317,6 +356,7 @@ export class Simulation {
       baseGreen: ph.green,
       pedFlashEnd: this.pedFlashEnd,
       extending: this.phaseExt.active,
+      extDirs: [...this.pedExtLive.entries()].map(([dir, sec]) => ({ dir, sec })),
       extTotal: this.phaseExt.total,
     };
   }
@@ -358,6 +398,25 @@ export class Simulation {
       hardBrakes: a.riskCounts["risk_hard_brake"] ?? 0,
       throughputByDir: Object.fromEntries(DIRS.map((d) => [d, ok ? a.throughputByDir[d] / hours : 0])) as Record<Dir, number>,
       maxQueueByDir: { ...a.maxQueueByDir },
+      byDir: Object.fromEntries(
+        DIRS.map((d) => {
+          const x = a.dir[d];
+          const st: DirStats = {
+            inflow: ok ? x.spawned / hours : 0,
+            throughput: ok ? a.throughputByDir[d] / hours : 0,
+            avgWait: div(x.waitSum, x.waitCount),
+            maxQueue: a.maxQueueByDir[d],
+            pedArrived: x.pedArrived,
+            pedCompleted: x.pedCompleted,
+            pedAvgWait: div(x.pedWaitSum, x.pedStarted),
+            pedStranded: x.pedStranded,
+            pedExtCount: x.pedExtCount,
+            pedExtTotal: x.pedExtTotal,
+            aiWarn: { ...x.aiWarn },
+          };
+          return [d, st];
+        }),
+      ) as Record<Dir, DirStats>,
       activeVehicles: this.vehicles.length,
       activePeds: this.peds.length,
     };
@@ -378,7 +437,8 @@ export class Simulation {
       this.pedWalkEnd = 0;
       this.pedFlashEnd = 0;
     }
-    this.phaseExt = { count: 0, total: 0, failed: false, active: false };
+    this.phaseExt = { count: 0, total: 0, base: this.pedFlashEnd, done: new Set<Dir>(), active: false };
+    this.pedExtLive.clear();
     this.smartNextCheck = this.cfg.its.smart.interval;
     for (const v of this.vehicles) v.yellow = null;
     this.log("signal", `${ph.id} ${ph.name} 녹색 시작 (${ph.green}초)`);
@@ -404,6 +464,7 @@ export class Simulation {
           this.log("ped_ext_end", `${ph.name} 보행신호 연장 종료 (총 ${this.phaseExt.total}초)`);
           this.phaseExt.active = false;
         }
+        this.pedExtLive.clear();
         this.stage = "Y";
         this.stageT = 0;
       }
@@ -432,7 +493,10 @@ export class Simulation {
       p.stranded = true;
       p.speed *= 1.2;
       this.addRisk("risk_stranded", `${DIR_LABEL[cw.arm]}측 횡단보도 보행 적색 시 잔류 보행자`, p.pos, 1);
-      if (this.measuring) this.acc.pedStranded++;
+      if (this.measuring) {
+        this.acc.pedStranded++;
+        this.acc.dir[cw.arm].pedStranded++;
+      }
     }
   }
 
@@ -441,35 +505,46 @@ export class Simulation {
     return ((1 - p.t) * L) / p.speed;
   }
 
+  /**
+   * 보행신호 자동연장: 점멸 종료 직전(PED_EXT_CHECK초 전)까지 건너지 못한 보행자가 있는 횡단보도는
+   * 그 방향에 설정된 시간만큼 한 번 연장한다. 같은 현시의 여러 방향이 연장되면 가장 긴 시간을 따른다.
+   */
   private pedExtension() {
     const pe = this.cfg.its.pedExtension;
     if (!pe.enabled) return;
     const ph = this.phase;
     const flashRemain = this.pedFlashEnd - this.stageT;
-    if (flashRemain > pe.checkBefore || flashRemain <= 0) return;
-    let need = 0;
+    if (flashRemain > PED_EXT_CHECK || flashRemain <= 0) return;
+    const need = new Map<Dir, number>();
     for (const p of this.peds) {
-      if (p.state !== "crossing" || p.crosswalk.kind !== "main" || !ph.peds.includes(p.crosswalk.arm)) continue;
-      if (this.remainingCrossTime(p) > flashRemain) need++;
+      const d = p.crosswalk.arm;
+      if (p.state !== "crossing" || p.crosswalk.kind !== "main" || !ph.peds.includes(d) || this.phaseExt.done.has(d)) continue;
+      if (pe.extendSec[d] > 0 && this.remainingCrossTime(p) > flashRemain) need.set(d, (need.get(d) ?? 0) + 1);
     }
-    if (need < pe.minPeds) return;
-    if (this.phaseExt.count >= pe.maxCount || this.phaseExt.total + pe.stepSec > pe.maxTotalSec + 1e-9) {
-      if (!this.phaseExt.failed) {
-        this.phaseExt.failed = true;
-        this.log("ped_ext_fail", `보행신호 연장 불가: 최대 ${this.phaseExt.count >= pe.maxCount ? "연장 횟수" : "연장시간"} 도달 (잔류 ${need}명)`);
+    if (!need.size) return;
+    let target = this.pedFlashEnd;
+    for (const d of need.keys()) {
+      this.phaseExt.done.add(d);
+      target = Math.max(target, this.phaseExt.base + pe.extendSec[d]);
+      this.pedExtLive.set(d, pe.extendSec[d]);
+      if (this.measuring) {
+        this.acc.dir[d].pedExtCount++;
+        this.acc.dir[d].pedExtTotal += pe.extendSec[d];
       }
-      return;
     }
-    this.pedFlashEnd += pe.stepSec;
+    const add = target - this.pedFlashEnd;
+    if (add <= 1e-9) return;
+    this.pedFlashEnd = target;
     this.greenEnd = Math.max(this.greenEnd, this.pedFlashEnd);
     this.phaseExt.count++;
-    this.phaseExt.total += pe.stepSec;
+    this.phaseExt.total += add;
     this.phaseExt.active = true;
     if (this.measuring) {
       this.acc.pedExtCount++;
-      this.acc.pedExtTotal += pe.stepSec;
+      this.acc.pedExtTotal += add;
     }
-    this.log("ped_ext_start", `${ph.name} 보행신호 ${pe.stepSec}초 연장 (잔류 ${need}명, 누적 ${this.phaseExt.total}초)`);
+    const where = [...need.entries()].map(([d, n]) => `${DIR_LABEL[d]}쪽 ${n}명`).join(", ");
+    this.log("ped_ext_start", `${ph.name} 보행신호 ${Math.round(add * 10) / 10}초 연장 (남은 보행자: ${where})`);
   }
 
   private smartControl() {
@@ -601,7 +676,10 @@ export class Simulation {
       if (!lane.length) this.laneIndex.set(key, [veh]);
       else lane.push(veh);
       this.win.spawned++;
-      if (this.measuring) this.acc.spawned++;
+      if (this.measuring) {
+        this.acc.spawned++;
+        this.acc.dir[veh.path.from].spawned++;
+      }
     }
   }
 
@@ -638,7 +716,10 @@ export class Simulation {
       };
       this.placePed(p);
       this.peds.push(p);
-      if (this.measuring) this.acc.pedArrived++;
+      if (this.measuring) {
+        this.acc.pedArrived++;
+        this.acc.dir[p.crosswalk.arm].pedArrived++;
+      }
     }
   }
 
@@ -879,6 +960,8 @@ export class Simulation {
           this.acc.travelSum += this.t - v.spawnT;
           this.acc.waitSum += v.waitTime;
           this.acc.waitCount++;
+          this.acc.dir[v.path.from].waitSum += v.waitTime;
+          this.acc.dir[v.path.from].waitCount++;
         }
       }
     }
@@ -939,7 +1022,15 @@ export class Simulation {
         next = vehPresent && maxSpeed > 3 ? "VEH_APPROACH" : "LOOK";
       }
       if (next !== state.case && (next === 1 || next === 2 || next === 3 || next === "VEH_APPROACH")) {
-        if (this.measuring) this.acc.aiWarn++;
+        if (this.measuring) {
+          this.acc.aiWarn++;
+          const w = this.acc.dir[cw.arm].aiWarn;
+          w.total++;
+          if (next === 1) w.case1++;
+          else if (next === 2) w.case2++;
+          else if (next === 3) w.case3++;
+          else w.approach++;
+        }
         const label: Record<string, string> = {
           "1": "CASE1 과속+보행자 (최고 위험)",
           "2": "CASE2 과속 경고",
@@ -981,6 +1072,8 @@ export class Simulation {
             if (this.measuring) {
               this.acc.pedWaitSum += this.t - p.arriveT;
               this.acc.pedStarted++;
+              this.acc.dir[cw.arm].pedWaitSum += this.t - p.arriveT;
+              this.acc.dir[cw.arm].pedStarted++;
             }
           }
         } else waitingCount.set(cw.id, (waitingCount.get(cw.id) ?? 0) + 1);
@@ -992,6 +1085,7 @@ export class Simulation {
           done.push(p);
           if (this.measuring && !p.inWarmup) {
             this.acc.pedCompleted++;
+            this.acc.dir[cw.arm].pedCompleted++;
             this.acc.pedCrossSum += this.t - p.startT;
           }
         }

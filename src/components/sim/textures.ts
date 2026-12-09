@@ -2,10 +2,8 @@
 
 import * as THREE from "three";
 import { Rng } from "@/sim/rng";
-import type { BoardState } from "@/sim/types";
-import { boardContent } from "./LedBoard";
 
-// 캔버스로 만드는 절차적 텍스처 모음 (외부 이미지·실제 브랜드 없음)
+// 캔버스로 만드는 절차적 텍스처 + Poly Haven(CC0) 실사 PBR 재질
 
 const cache = new Map<string, THREE.Texture>();
 
@@ -23,71 +21,324 @@ function canvasTex(key: string, w: number, h: number, draw: (g: CanvasRenderingC
   return t;
 }
 
-// ───────── 야경 건물 외벽 ─────────
+// ───────── 노면 ─────────
+
+function noise(g: CanvasRenderingContext2D, W: number, H: number, seed: number, n: number, colors: string[], size: [number, number]) {
+  const rng = new Rng(seed);
+  for (let i = 0; i < n; i++) {
+    g.fillStyle = colors[Math.floor(rng.next() * colors.length)];
+    const s = rng.range(size[0], size[1]);
+    g.fillRect(rng.next() * W, rng.next() * H, s, s);
+  }
+}
+
+function repeatTex(t: THREE.Texture, metersPerTile: number) {
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1 / metersPerTile, 1 / metersPerTile);
+  return t;
+}
+
+/** 아스팔트 (한 장 = 8m, 지오메트리 UV가 미터 단위일 때): 골재 입자 + 얼룩 + 균열 보수 자국 */
+export function asphaltTexture() {
+  return canvasTex("asphalt", 512, 512, (g) => {
+    g.fillStyle = "#5b5d60";
+    g.fillRect(0, 0, 512, 512);
+    noise(g, 512, 512, 3, 60000, ["#4c4e52", "#65676b", "#55575b", "#717377", "#46484c", "#7c7d80"], [0.8, 2]);
+    const rng = new Rng(8);
+    g.globalAlpha = 0.08;
+    for (let i = 0; i < 26; i++) {
+      g.fillStyle = rng.next() < 0.6 ? "#2a2b2e" : "#86888b";
+      g.beginPath();
+      g.ellipse(rng.next() * 512, rng.next() * 512, rng.range(20, 90), rng.range(10, 40), rng.next() * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+    // 실링 보수선
+    g.globalAlpha = 0.35;
+    g.strokeStyle = "#2c2d30";
+    g.lineWidth = 2;
+    for (let i = 0; i < 4; i++) {
+      g.beginPath();
+      let x = rng.next() * 512;
+      let y = rng.next() * 512;
+      g.moveTo(x, y);
+      for (let k = 0; k < 8; k++) {
+        x += rng.range(-30, 30);
+        y += rng.range(8, 30);
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+  });
+}
+
+/** 잔디 (한 장 = 4m) */
+export function grassTexture() {
+  return canvasTex("grass", 256, 256, (g) => {
+    g.fillStyle = "#5f7f3d";
+    g.fillRect(0, 0, 256, 256);
+    noise(g, 256, 256, 31, 14000, ["#55743a", "#6a8b45", "#4d6a33", "#7a964f", "#8a9a5a"], [1, 2.5]);
+  });
+}
+
+/** 나뭇잎 덩어리 (잎 사이 그늘 포함) */
+export function leafTexture() {
+  return canvasTex("leaf", 256, 256, (g) => {
+    g.fillStyle = "#3f5f2a";
+    g.fillRect(0, 0, 256, 256);
+    const rng = new Rng(44);
+    const cols = ["#2f4a1f", "#4c7032", "#5c843a", "#6f9946", "#3a5726", "#83a853"];
+    for (let i = 0; i < 2600; i++) {
+      g.fillStyle = cols[Math.floor(rng.next() * cols.length)];
+      g.beginPath();
+      g.ellipse(rng.next() * 256, rng.next() * 256, rng.range(2, 5), rng.range(1, 2.5), rng.next() * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+  });
+}
+
+/** 노면 표시 마모 (흰 도료가 군데군데 벗겨짐) */
+export function wornPaintTexture() {
+  return canvasTex("worn", 128, 128, (g) => {
+    g.fillStyle = "#ffffff";
+    g.fillRect(0, 0, 128, 128);
+    noise(g, 128, 128, 51, 1800, ["#b9b9b9", "#d7d7d7", "#9a9a9a"], [1, 3]);
+  });
+}
+
+/** 나무껍질 */
+export function barkTexture() {
+  return canvasTex("bark", 64, 128, (g) => {
+    g.fillStyle = "#5a4636";
+    g.fillRect(0, 0, 64, 128);
+    const rng = new Rng(61);
+    for (let i = 0; i < 60; i++) {
+      g.fillStyle = rng.next() < 0.5 ? "#3f3025" : "#6e5a48";
+      g.fillRect(rng.next() * 64, rng.next() * 128, rng.range(1, 3), rng.range(10, 40));
+    }
+  });
+}
+
+/** 보도블록 (한 장 = 4m) */
+export function paverTexture() {
+  return canvasTex("paver", 256, 256, (g) => {
+    g.fillStyle = "#b9b4aa";
+    g.fillRect(0, 0, 256, 256);
+    const rng = new Rng(5);
+    const bw = 32;
+    const bh = 16;
+    for (let r = 0; r < 256 / bh; r++)
+      for (let c = -1; c < 256 / bw + 1; c++) {
+        const x = c * bw + (r % 2 ? bw / 2 : 0);
+        const v = rng.range(-12, 10);
+        g.fillStyle = `rgb(${196 + v},${190 + v},${180 + v})`;
+        g.fillRect(x + 1, r * bh + 1, bw - 2, bh - 2);
+      }
+    noise(g, 256, 256, 6, 2500, ["rgba(0,0,0,0.06)", "rgba(255,255,255,0.08)"], [1, 2]);
+  });
+}
+
+export function repeatedAsphalt() {
+  return repeatTex(asphaltTexture(), 8);
+}
+export function repeatedGrass() {
+  return repeatTex(grassTexture(), 4);
+}
+export function repeatedPaver() {
+  return repeatTex(paverTexture(), 4);
+}
+
+// ───────── 실사 PBR 재질 (Poly Haven, CC0) ─────────
+// public/assets/polyhaven/{id}_{diff|rough|nor_gl}_1k.jpg 를 불러온다.
+// 파일을 못 불러오면 색상 맵만 절차적 텍스처로 대체한다.
+
+export interface PbrSet {
+  map: THREE.Texture;
+  roughnessMap: THREE.Texture | null;
+  normalMap: THREE.Texture | null;
+}
+const pbrCache = new Map<string, PbrSet>();
+const loader = typeof window !== "undefined" ? new THREE.TextureLoader() : null;
+
+function loadTex(url: string, srgb: boolean, metersPerTile: number, fallback?: () => THREE.Texture) {
+  const t = new THREE.Texture();
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1 / metersPerTile, 1 / metersPerTile);
+  t.anisotropy = 8;
+  loader?.load(
+    url,
+    (img) => {
+      t.image = img.image;
+      t.needsUpdate = true;
+    },
+    undefined,
+    () => {
+      if (fallback) {
+        t.image = fallback().image;
+        t.needsUpdate = true;
+      }
+    },
+  );
+  return t;
+}
+
+function pbr(id: string, metersPerTile: number, fallback: () => THREE.Texture): PbrSet {
+  const key = `${id}@${metersPerTile}`;
+  const hit = pbrCache.get(key);
+  if (hit) return hit;
+  const base = `/assets/polyhaven/${id}`;
+  const set = {
+    map: loadTex(`${base}_diff_1k.jpg`, true, metersPerTile, fallback),
+    roughnessMap: loadTex(`${base}_rough_1k.jpg`, false, metersPerTile),
+    normalMap: loadTex(`${base}_nor_gl_1k.jpg`, false, metersPerTile),
+  };
+  pbrCache.set(key, set);
+  return set;
+}
+
+/** 실사 아스팔트 (한 장 = 4m) */
+export const asphaltPbr = () => pbr("asphalt_02", 4, asphaltTexture);
+/** 실사 보도블록 (한 장 = 2.4m) */
+export const paverPbr = () => pbr("concrete_pavers_02", 2.4, paverTexture);
+
+/** 주변광 HDRI (Poly Haven "Museumplein", CC0) */
+export const ENV_HDRI = "/assets/polyhaven/museumplein_1k.hdr";
+
+// ───────── 주간 건물 외벽 ─────────
 
 export type FacadeKind = "office" | "glass" | "resi";
 
-/** 창문 격자: map(창틀+창) / emissive(켜진 창만) 한 쌍 */
-export function facadeTextures(kind: FacadeKind) {
-  const W = 128;
-  const H = 256;
-  // 한 장 = 가로 약 13m · 세로 48m (15층). 창은 칸의 일부만 차지해 벽·층 구분이 보이게
-  const cols = kind === "resi" ? 8 : kind === "glass" ? 12 : 10;
+/**
+ * 외벽 한 장 = 가로 약 13m · 세로 48m (15층).
+ * map(색) + roughness(유리는 매끈해서 하늘·건물이 비치고, 벽은 거칠게) 한 쌍을 같은 배치로 그린다.
+ */
+export function facadeMaps(kind: FacadeKind, variant = 0) {
+  const W = 256;
+  const H = 768;
   const rows = 15;
-  const rng = new Rng(kind === "office" ? 5 : kind === "glass" ? 9 : 13);
-  const lit: { x: number; y: number; w: number; h: number; c: string }[] = [];
-  const cw = W / cols;
   const ch = H / rows;
-  const ww = kind === "glass" ? cw * 0.8 : cw * 0.55;
-  const wh = kind === "glass" ? ch * 0.62 : ch * 0.5;
-  const warm = ["#f2b45e", "#e8a24a", "#f7c77d", "#d98f3c"];
-  const cool = ["#9fc3ec", "#b9d4f2", "#86acd8"];
-  const pLit = kind === "resi" ? 0.38 : kind === "glass" ? 0.5 : 0.45;
-  for (let r = 0; r < rows; r++) {
-    // 층 단위로 조명 패턴이 비슷하게 (사무실 층 전체가 켜진 느낌)
-    const floorBias = rng.next() < 0.25 ? 0.35 : rng.next() < 0.2 ? -0.3 : 0;
-    for (let c = 0; c < cols; c++) {
-      if (rng.next() > pLit + floorBias) continue;
-      const pal = kind === "glass" ? (rng.next() < 0.6 ? cool : warm) : rng.next() < 0.8 ? warm : cool;
-      lit.push({ x: c * cw + (cw - ww) / 2, y: r * ch + (ch - wh) / 2, w: ww, h: wh, c: pal[Math.floor(rng.next() * pal.length)] });
+  type Draw = (g: CanvasRenderingContext2D, rough: boolean) => void;
+  const draw: Draw = (g, rough) => {
+    const rng = new Rng(17 + variant * 7 + kind.length);
+    const R = (v: number) => `rgb(0,${Math.round(v * 255)},0)`; // roughness는 G 채널
+    if (kind === "glass") {
+      const tint = [
+        ["#3c4f60", "#26343f"],
+        ["#3d5455", "#24393a"],
+        ["#4a5361", "#2c3440"],
+      ][variant % 3];
+      const cols = 8;
+      const cw = W / cols;
+      for (let r = 0; r < rows; r++)
+        for (let c = 0; c < cols; c++) {
+          const v = rng.range(-0.06, 0.06);
+          if (rough) g.fillStyle = R(0.04 + Math.abs(v) * 0.4);
+          else {
+            const grd = g.createLinearGradient(0, r * ch, 0, (r + 1) * ch);
+            grd.addColorStop(0, tint[0]);
+            grd.addColorStop(1, tint[1]);
+            g.fillStyle = grd;
+          }
+          g.fillRect(c * cw, r * ch, cw, ch);
+          if (!rough && rng.next() < 0.25) {
+            // 내부 블라인드·조명 일부
+            g.fillStyle = "rgba(220,220,210,0.18)";
+            g.fillRect(c * cw + 2, r * ch + 2, cw - 4, ch * rng.range(0.15, 0.5));
+          }
+        }
+      g.fillStyle = rough ? R(0.45) : "#59626b";
+      for (let c = 0; c <= cols; c++) g.fillRect(c * cw - 1.5, 0, 3, H);
+      for (let r = 0; r <= rows; r++) g.fillRect(0, r * ch - 3, W, 5);
+      return;
     }
-  }
-  const frame = kind === "glass" ? "#0d1826" : kind === "resi" ? "#1d1c21" : "#14171e";
-  const pane = kind === "glass" ? "#162538" : "#191e28";
-  const map = canvasTex(`facade-map-${kind}`, W, H, (g) => {
-    g.fillStyle = frame;
+    const walls = kind === "office" ? ["#c4beb2", "#aeb3b6", "#cfc6b6"] : ["#ebe6da", "#e2dbcd", "#eee7dc"];
+    g.fillStyle = rough ? R(0.88) : walls[variant % walls.length];
     g.fillRect(0, 0, W, H);
-    for (let r = 0; r < rows; r++)
-      for (let c = 0; c < cols; c++) {
-        g.fillStyle = pane;
-        g.fillRect(c * cw + (cw - ww) / 2, r * ch + (ch - wh) / 2, ww, wh);
+    if (!rough) {
+      noise(g, W, H, 20 + variant, 9000, ["rgba(0,0,0,0.05)", "rgba(255,255,255,0.05)", "rgba(80,70,60,0.05)"], [1, 3]);
+      // 빗물 얼룩
+      g.globalAlpha = 0.06;
+      for (let i = 0; i < 40; i++) {
+        g.fillStyle = "#3a3630";
+        g.fillRect(rng.next() * W, rng.next() * H, rng.range(2, 6), rng.range(20, 80));
       }
-    for (const l of lit) {
-      g.fillStyle = l.c;
-      g.fillRect(l.x, l.y, l.w, l.h);
+      g.globalAlpha = 1;
     }
-  });
-  const emissive = canvasTex(`facade-emi-${kind}`, W, H, (g) => {
-    g.fillStyle = "#000";
-    g.fillRect(0, 0, W, H);
-    for (const l of lit) {
-      g.fillStyle = l.c;
-      g.fillRect(l.x, l.y, l.w, l.h);
+    const cols = kind === "resi" ? 4 : 6;
+    const cw = W / cols;
+    for (let r = 0; r < rows - 1; r++) {
+      const y = r * ch;
+      if (kind === "office") {
+        const gy = y + ch * 0.22;
+        const gh = ch * 0.55;
+        if (rough) {
+          g.fillStyle = R(0.06);
+          g.fillRect(0, gy, W, gh);
+        } else {
+          const grd = g.createLinearGradient(0, gy, 0, gy + gh);
+          grd.addColorStop(0, "#334552");
+          grd.addColorStop(1, "#4e6170");
+          g.fillStyle = grd;
+          g.fillRect(0, gy, W, gh);
+          for (let c = 0; c < cols; c++)
+            if (rng.next() < 0.4) {
+              g.fillStyle = "rgba(225,222,210,0.22)";
+              g.fillRect(c * cw + 2, gy, cw - 4, gh * rng.range(0.2, 0.7));
+            }
+          g.fillStyle = "rgba(0,0,0,0.25)";
+          g.fillRect(0, gy + gh, W, 2.5); // 창턱 그림자
+        }
+        g.fillStyle = rough ? R(0.35) : "#5c636b";
+        for (let c = 0; c <= cols; c++) g.fillRect(c * cw - 1.5, gy, 3, gh);
+      } else {
+        for (let c = 0; c < cols; c++) {
+          const x = c * cw;
+          if (rough) {
+            g.fillStyle = R(0.06);
+            g.fillRect(x + cw * 0.1, y + ch * 0.16, cw * 0.8, ch * 0.58);
+          } else {
+            g.fillStyle = rng.next() < 0.3 ? "#55687a" : "#3d4f60";
+            g.fillRect(x + cw * 0.1, y + ch * 0.16, cw * 0.8, ch * 0.58);
+            if (rng.next() < 0.35) {
+              g.fillStyle = "rgba(240,236,225,0.35)"; // 커튼
+              g.fillRect(x + cw * 0.1, y + ch * 0.16, cw * rng.range(0.15, 0.4), ch * 0.58);
+            }
+            g.fillStyle = "#f4f2ee";
+            g.fillRect(x + cw * 0.5 - 1, y + ch * 0.16, 2, ch * 0.58); // 새시
+            g.fillStyle = "rgba(0,0,0,0.18)";
+            g.fillRect(x + cw * 0.06, y + ch * 0.74, cw * 0.88, 2);
+          }
+          // 발코니 난간 벽
+          g.fillStyle = rough ? R(0.8) : "#d8d1c3";
+          g.fillRect(x + cw * 0.06, y + ch * 0.6, cw * 0.88, ch * 0.22);
+        }
+      }
     }
-  });
-  for (const t of [map, emissive]) t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return { map, emissive };
+    // 1층 상가 (유리 진열창 + 간판 띠)
+    const y0 = H - ch;
+    g.fillStyle = rough ? R(0.6) : "#30353c";
+    g.fillRect(0, y0, W, ch);
+    g.fillStyle = rough ? R(0.05) : "#516676";
+    for (let c = 0; c < 4; c++) g.fillRect(c * (W / 4) + 4, y0 + ch * 0.3, W / 4 - 8, ch * 0.66);
+    if (!rough) {
+      const signs = ["#c23b2f", "#1f5aa6", "#2f7d4a", "#e0a526", "#ffffff"];
+      g.fillStyle = signs[(variant + kind.length) % signs.length];
+      g.fillRect(6, y0 + 3, W - 12, ch * 0.22);
+    }
+  };
+  const map = canvasTex(`facade-${kind}-${variant}`, W, H, (g) => draw(g, false));
+  const roughnessMap = canvasTex(`facade-r-${kind}-${variant}`, W, H, (g) => draw(g, true), false);
+  return { map, roughnessMap };
 }
 
 // ───────── 옥외 광고판 (가상 문구) ─────────
 
 const BILLBOARDS: { bg: [string, string]; text: string; sub: string; fg: string }[] = [
-  { bg: ["#ff2d95", "#7b2cff"], text: "SMART CITY", sub: "미래 교통 체험관", fg: "#ffffff" },
-  { bg: ["#00c2ff", "#0047ff"], text: "AI TRAFFIC", sub: "똑똑한 교차로", fg: "#ffffff" },
-  { bg: ["#ffb800", "#ff5e00"], text: "안전운전", sub: "보행자를 먼저 생각해요", fg: "#1a0d00" },
-  { bg: ["#00e08a", "#007a6e"], text: "보행자 우선", sub: "횡단보도 앞 일시정지", fg: "#ffffff" },
-  { bg: ["#a855f7", "#ec4899"], text: "NIGHT VIEW", sub: "도시의 밤", fg: "#ffffff" },
-  { bg: ["#f43f5e", "#fb923c"], text: "MOBILITY", sub: "FUTURE  SHOW", fg: "#ffffff" },
+  { bg: ["#1d4ed8", "#0ea5e9"], text: "SMART CITY", sub: "미래 교통 체험관", fg: "#ffffff" },
+  { bg: ["#0f766e", "#22c55e"], text: "보행자 우선", sub: "횡단보도 앞 일시정지", fg: "#ffffff" },
+  { bg: ["#f59e0b", "#f97316"], text: "안전운전", sub: "보행자를 먼저 생각해요", fg: "#1a0d00" },
+  { bg: ["#f8fafc", "#e2e8f0"], text: "AI TRAFFIC", sub: "똑똑한 교차로", fg: "#0f172a" },
 ];
 export const BILLBOARD_COUNT = BILLBOARDS.length;
 
@@ -99,14 +350,6 @@ export function billboardTexture(i: number) {
     grd.addColorStop(1, b.bg[1]);
     g.fillStyle = grd;
     g.fillRect(0, 0, 256, 160);
-    g.globalAlpha = 0.18;
-    g.fillStyle = "#fff";
-    for (let k = 0; k < 5; k++) {
-      g.beginPath();
-      g.arc(40 + k * 50, 140 - k * 18, 30 + k * 8, 0, Math.PI * 2);
-      g.fill();
-    }
-    g.globalAlpha = 1;
     g.fillStyle = b.fg;
     g.textAlign = "center";
     g.font = "bold 40px sans-serif";
@@ -114,40 +357,6 @@ export function billboardTexture(i: number) {
     g.font = "bold 18px sans-serif";
     g.fillText(b.sub, 128, 116);
   });
-}
-
-// ───────── 하늘·빛 ─────────
-
-export function skyTexture() {
-  return canvasTex("sky", 4, 512, (g) => {
-    const grd = g.createLinearGradient(0, 0, 0, 512);
-    grd.addColorStop(0, "#03050f");
-    grd.addColorStop(0.35, "#0b1230");
-    grd.addColorStop(0.47, "#2a2552");
-    grd.addColorStop(0.5, "#6a3a62");
-    grd.addColorStop(0.53, "#241f45");
-    grd.addColorStop(1, "#0b0c14");
-    g.fillStyle = grd;
-    g.fillRect(0, 0, 4, 512);
-  });
-}
-
-/** 가로등 바닥 빛 웅덩이 (가산 혼합용 방사형) */
-export function glowTexture() {
-  return canvasTex(
-    "glow",
-    128,
-    128,
-    (g) => {
-      const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-      grd.addColorStop(0, "rgba(255,255,255,1)");
-      grd.addColorStop(0.35, "rgba(255,255,255,0.45)");
-      grd.addColorStop(1, "rgba(255,255,255,0)");
-      g.fillStyle = grd;
-      g.fillRect(0, 0, 128, 128);
-    },
-    false,
-  );
 }
 
 // ───────── 보행 신호 그림 (서 있는 사람 / 걷는 사람) ─────────
@@ -224,44 +433,4 @@ export function signTexture() {
     g.lineTo(76, 82);
     g.fill();
   });
-}
-
-// ───────── AI 횡단보도 LED 전광판 표출 ─────────
-
-const TONE_HEX = { red: "#ff3030", yellow: "#ffd21f", green: "#2bff7a", white: "#f4f4f5", off: "#3f3f46" } as const;
-const ICON_TXT: Record<string, string> = { ped: "🚶", warn: "⚠", car: "🚗", ok: "👍", info: "ℹ", look: "⇆" };
-
-export function ledTexture(state: BoardState) {
-  const speed = state.case === 1 || state.case === 2 ? Math.round(state.speedKmh / 2) * 2 : 0;
-  const key = `led-${state.facing}-${state.case}-${speed}`;
-  const vehicle = state.facing === "vehicle";
-  const W = vehicle ? 160 : 140;
-  const H = vehicle ? 288 : 200;
-  const content = boardContent({ ...state, speedKmh: speed });
-  const t = canvasTex(key, W, H, (g) => {
-    g.fillStyle = "#020202";
-    g.fillRect(0, 0, W, H);
-    g.fillStyle = "rgba(255,255,255,0.06)";
-    for (let y = 2; y < H; y += 5) for (let x = 2; x < W; x += 5) g.fillRect(x, y, 1.5, 1.5);
-    const tone = TONE_HEX[content.tone];
-    g.strokeStyle = tone;
-    g.lineWidth = 6;
-    g.strokeRect(5, 5, W - 10, H - 10);
-    g.textAlign = "center";
-    g.textBaseline = "middle";
-    const items: { text: string; color: string; size: number }[] = [];
-    if (content.icon) items.push({ text: ICON_TXT[content.icon], color: tone, size: vehicle ? 46 : 38 });
-    for (const l of content.lines) items.push({ text: l.text, color: TONE_HEX[l.tone], size: l.big ? (vehicle ? 44 : 34) : vehicle ? 24 : 20 });
-    const total = items.reduce((s, i) => s + i.size * 1.15, 0);
-    let y = (H - total) / 2;
-    for (const it of items) {
-      g.fillStyle = it.color;
-      g.font = `bold ${it.size}px sans-serif`;
-      g.shadowColor = it.color;
-      g.shadowBlur = 8;
-      g.fillText(it.text, W / 2, y + (it.size * 1.15) / 2, W - 18);
-      y += it.size * 1.15;
-    }
-  });
-  return t;
 }
