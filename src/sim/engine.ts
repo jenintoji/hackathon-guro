@@ -143,6 +143,7 @@ export class Simulation {
   private pathsByCrosswalk = new Map<string, { path: Path; s: number }[]>();
   private laneIndex = new Map<string, VehicleExt[]>();
   private riskPairs = new Map<string, number>();
+  private exitLog: { t: number; key: string }[] = [];
 
   // 신호
   phases: Phase[];
@@ -845,6 +846,7 @@ export class Simulation {
       this.vehicles = this.vehicles.filter((v) => !set.has(v));
       for (const v of exited) {
         this.win.exited++;
+        this.exitLog.push({ t: this.t, key: `${v.path.from}${v.path.turn}` });
         if (this.measuring) {
           this.acc.exited++;
           this.acc.throughputByDir[v.path.from]++;
@@ -1056,7 +1058,17 @@ export class Simulation {
 
   // ───────────────────────── 샘플링 ─────────────────────────
 
+  /** 최근 60초 이동류별 통과량 [대/분] (키: 진입방향+회전) */
+  moveFlow(): Record<string, number> {
+    const span = Math.min(60, Math.max(1, this.t)) / 60;
+    const out: Record<string, number> = {};
+    for (const e of this.exitLog) if (this.t - e.t <= 60) out[e.key] = (out[e.key] ?? 0) + 1;
+    for (const k of Object.keys(out)) out[k] /= span;
+    return out;
+  }
+
   private sampleSecond() {
+    if (this.exitLog.length && this.t - this.exitLog[0].t > 60) this.exitLog = this.exitLog.filter((e) => this.t - e.t <= 60);
     const q: Record<Dir, number> = { N: 0, E: 0, S: 0, W: 0 };
     let slow = 0;
     const occ: Record<Dir, boolean> = { N: false, E: false, S: false, W: false };

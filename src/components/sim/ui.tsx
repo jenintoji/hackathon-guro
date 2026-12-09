@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 export function Section({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
   return (
@@ -137,4 +137,40 @@ export function fmtTime(s: number) {
   const m = Math.floor(s / 60);
   const ss = Math.floor(s % 60);
   return `${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+}
+
+/** 접히는 고급 설정 */
+export function Advanced({ children, label = "고급 설정" }: { children: ReactNode; label?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded border border-zinc-800">
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center justify-between px-2 py-1.5 text-[11px] text-zinc-400 hover:text-zinc-200">
+        {label}
+        <span aria-hidden>{open ? "▾" : "▸"}</span>
+      </button>
+      {open && <div className="flex flex-col gap-2 border-t border-zinc-800 p-2">{children}</div>}
+    </div>
+  );
+}
+
+/** 선택 버튼 묶음 */
+export function Segmented<T extends string>({ options, value, onChange, label }: { options: { id: T; label: string }[]; value: T | null; onChange: (v: T) => void; label: string }) {
+  return (
+    <div className="flex overflow-hidden rounded border border-zinc-700" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button
+          key={o.id}
+          aria-pressed={value === o.id}
+          onClick={() => onChange(o.id)}
+          className={`flex-1 px-2 py-1.5 text-[11px] ${value === o.id ? "bg-sky-700 text-white" : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Help({ children }: { children: ReactNode }) {
+  return <p className="text-[11px] leading-relaxed text-zinc-500">{children}</p>;
 }

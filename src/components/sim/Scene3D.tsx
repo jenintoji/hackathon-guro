@@ -7,11 +7,11 @@ import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { VEHICLE_SPECS } from "@/sim/config";
 import { CROSSWALK_WIDTH, OUT_DIR, IN_DIR, rightOf, dist } from "@/sim/geometry";
-import { Rng } from "@/sim/rng";
 import { DIRS, type Dir, type Network, type SimEvent, type Vec2 } from "@/sim/types";
 import type { SimController } from "./controller";
 import { LedBoard } from "./LedBoard";
 import { SERIES_COLORS } from "./LineChart";
+import { CityDecor, FlowArrows } from "./SceneDecor";
 
 export interface ViewOptions {
   showPaths: boolean;
@@ -19,6 +19,7 @@ export interface ViewOptions {
   showBoards: boolean;
   showQueue: boolean;
   showRisk: boolean;
+  showFlow: boolean;
 }
 
 export type Selection = { kind: "vehicle"; id: number } | { kind: "ped"; id: number } | { kind: "signal"; dir: Dir } | null;
@@ -92,43 +93,14 @@ function RoadNetwork({ net }: { net: Network }) {
     return out;
   }, [net]);
 
-  const buildings = useMemo(() => {
-    const rng = new Rng(7);
-    const ns = Math.max(...(["N", "S"] as Dir[]).map((d) => net.inLanes[d].length)) * net.laneWidth + 6;
-    const ew = Math.max(...(["E", "W"] as Dir[]).map((d) => net.inLanes[d].length)) * net.laneWidth + 6;
-    const out: { x: number; z: number; w: number; d: number; h: number; c: string }[] = [];
-    const palette = ["#3f3f46", "#52525b", "#44403c", "#3b4252", "#374151"];
-    for (const sx of [-1, 1])
-      for (const sz of [-1, 1]) {
-        for (let gx = 0; gx < 4; gx++)
-          for (let gz = 0; gz < 4; gz++) {
-            const x = sx * (ns + 22 + gx * 26 + rng.range(0, 4));
-            const z = sz * (ew + 22 + gz * 26 + rng.range(0, 4));
-            const nearSlip = net.crosswalks.some((c) => c.kind === "slip" && Math.hypot(c.a.x - x, c.a.y - z) < 30);
-            if (nearSlip || rng.next() < 0.15) continue;
-            out.push({ x, z, w: rng.range(10, 18), d: rng.range(10, 18), h: rng.range(5, 10 + gx * 6 + gz * 6), c: palette[Math.floor(rng.next() * palette.length)] });
-          }
-      }
-    return out;
-  }, [net]);
-
-  const ext = net.armLength + 20;
   return (
     <group>
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow>
-        <planeGeometry args={[ext * 2.2, ext * 2.2]} />
-        <meshStandardMaterial color="#1f2a1f" />
-      </mesh>
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.01, 0]} receiveShadow>
-        <planeGeometry args={[ext * 2, ext * 2]} />
-        <meshStandardMaterial color="#6b6b6b" />
-      </mesh>
       {net.polygons.map((p, i) => (
         <Flat
           key={i}
           pts={p.pts}
-          color={p.kind === "island" ? "#7c8b6b" : p.kind === "median" ? "#8a8a7a" : "#2b2b2e"}
-          y={p.kind === "island" ? 0.12 : p.kind === "median" ? 0.1 : p.kind === "intersection" ? 0.015 : 0.01}
+          color={p.kind === "island" ? "#6f8f55" : p.kind === "median" ? "#a8a29e" : "#38383c"}
+          y={p.kind === "island" ? 0.16 : p.kind === "median" ? 0.14 : p.kind === "intersection" ? 0.015 : 0.01}
         />
       ))}
       {marks.map((m, i) => (
@@ -136,12 +108,6 @@ function RoadNetwork({ net }: { net: Network }) {
       ))}
       {stripes.map((s, i) => (
         <Strip key={`s${i}`} a={s.a} b={s.b} width={s.w} color="#f5f5f5" y={Y + 0.015} />
-      ))}
-      {buildings.map((b, i) => (
-        <mesh key={i} position={[b.x, b.h / 2, b.z]} castShadow receiveShadow>
-          <boxGeometry args={[b.w, b.h, b.d]} />
-          <meshStandardMaterial color={b.c} />
-        </mesh>
       ))}
     </group>
   );
@@ -566,7 +532,7 @@ function CameraRig({ apiRef, net }: { apiRef: React.MutableRefObject<CameraApi |
     apiRef.current = {
       preset: (name) => {
         const ctl = controls as unknown as OrbitControlsImpl | null;
-        let pos: [number, number, number] = [75, 85, 95];
+        let pos: [number, number, number] = [50, 58, 64];
         let tgt: [number, number, number] = [0, 0, 0];
         if (name === "top") pos = [0, 210, 0.01];
         else if (name === "slip") {
@@ -638,11 +604,13 @@ export default function Scene3D({
 }) {
   const net = c.sim.net;
   return (
-    <Canvas shadows camera={{ position: [75, 85, 95], fov: 45, near: 0.5, far: 2000 }} dpr={[1, 2]} gl={{ antialias: true }}>
-      <color attach="background" args={["#0b0d12"]} />
-      <fog attach="fog" args={["#0b0d12", 220, 520]} />
-      <hemisphereLight args={["#cfe3ff", "#2a2a2a", 0.9]} />
-      <directionalLight position={[60, 120, 40]} intensity={1.6} castShadow shadow-mapSize={[2048, 2048]} shadow-camera-left={-150} shadow-camera-right={150} shadow-camera-top={150} shadow-camera-bottom={-150} />
+    <Canvas shadows camera={{ position: [50, 58, 64], fov: 45, near: 0.5, far: 2000 }} dpr={[1, 2]} gl={{ antialias: true }}>
+      <color attach="background" args={["#a9bccf"]} />
+      <fog attach="fog" args={["#a9bccf", 240, 560]} />
+      <hemisphereLight args={["#eaf2ff", "#6b6256", 1.1]} />
+      <ambientLight intensity={0.25} />
+      <directionalLight position={[80, 140, 50]} intensity={2.2} castShadow shadow-mapSize={[2048, 2048]} shadow-camera-left={-150} shadow-camera-right={150} shadow-camera-top={150} shadow-camera-bottom={-150} />
+      <CityDecor c={c} />
       <RoadNetwork net={net} />
       <SignalHeads c={c} net={net} onSelect={onSelect} />
       <Agents c={c} selection={selection} />
@@ -650,6 +618,7 @@ export default function Scene3D({
       {view.showRisk && <RiskMarkers c={c} />}
       {view.showZones && <Zones c={c} net={net} />}
       {view.showPaths && <PathLines net={net} />}
+      {view.showFlow && <FlowArrows c={c} />}
       <Equipment c={c} net={net} showBoards={view.showBoards} />
       <Picker c={c} onSelect={onSelect} />
       <OrbitControls makeDefault maxPolarAngle={Math.PI / 2.15} minDistance={10} maxDistance={400} />
