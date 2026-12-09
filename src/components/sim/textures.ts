@@ -38,7 +38,7 @@ function repeatTex(t: THREE.Texture, metersPerTile: number) {
   return t;
 }
 
-/** 아스팔트 (한 장 = 8m, 지오메트리 UV가 미터 단위일 때): 골재 입자 + 얼룩 + 균열 보수 자국 */
+/** 아스팔트 (한 장 = 8m, 지오메트리 UV가 미터 단위일 때): 골재 입자 + 옅은 얼룩 (균열 없음) */
 export function asphaltTexture() {
   return canvasTex("asphalt", 512, 512, (g) => {
     g.fillStyle = "#5b5d60";
@@ -51,22 +51,6 @@ export function asphaltTexture() {
       g.beginPath();
       g.ellipse(rng.next() * 512, rng.next() * 512, rng.range(20, 90), rng.range(10, 40), rng.next() * 3, 0, Math.PI * 2);
       g.fill();
-    }
-    // 실링 보수선
-    g.globalAlpha = 0.35;
-    g.strokeStyle = "#2c2d30";
-    g.lineWidth = 2;
-    for (let i = 0; i < 4; i++) {
-      g.beginPath();
-      let x = rng.next() * 512;
-      let y = rng.next() * 512;
-      g.moveTo(x, y);
-      for (let k = 0; k < 8; k++) {
-        x += rng.range(-30, 30);
-        y += rng.range(8, 30);
-        g.lineTo(x, y);
-      }
-      g.stroke();
     }
     g.globalAlpha = 1;
   });
@@ -197,8 +181,8 @@ function pbr(id: string, metersPerTile: number, fallback: () => THREE.Texture): 
   return set;
 }
 
-/** 실사 아스팔트 (한 장 = 4m) */
-export const asphaltPbr = () => pbr("asphalt_02", 4, asphaltTexture);
+/** 실사 아스팔트 (한 장 = 4m, 균열 없는 깨끗한 포장면) */
+export const asphaltPbr = () => pbr("clean_asphalt", 4, asphaltTexture);
 /** 실사 보도블록 (한 장 = 2.4m) */
 export const paverPbr = () => pbr("concrete_pavers_02", 2.4, paverTexture);
 
@@ -432,5 +416,67 @@ export function signTexture() {
     g.lineTo(76, 46);
     g.lineTo(76, 82);
     g.fill();
+  });
+}
+
+// ───────── 야간 ─────────
+
+/** 야간 창문 불빛 (발광 맵): facadeMaps와 같은 창 배치, 일부 창만 켜짐 */
+export function facadeEmissive(kind: FacadeKind, variant = 0) {
+  const W = 256;
+  const H = 768;
+  const rows = 15;
+  const ch = H / rows;
+  return canvasTex(`facade-e-${kind}-${variant}`, W, H, (g) => {
+    const rng = new Rng(91 + variant * 13 + kind.length);
+    g.fillStyle = "#000";
+    g.fillRect(0, 0, W, H);
+    const warm = ["#ffd8a0", "#ffe7c2", "#fff3dc", "#cfe0ff"];
+    const lit = () => warm[Math.floor(rng.next() * warm.length)];
+    const p = kind === "glass" ? 0.42 : kind === "office" ? 0.5 : 0.38;
+    if (kind === "glass") {
+      const cols = 8;
+      const cw = W / cols;
+      for (let r = 0; r < rows; r++)
+        for (let c = 0; c < cols; c++)
+          if (rng.next() < p) {
+            g.globalAlpha = rng.range(0.45, 0.9);
+            g.fillStyle = lit();
+            g.fillRect(c * cw + 2, r * ch + 3, cw - 4, ch - 6);
+          }
+    } else {
+      const cols = kind === "resi" ? 4 : 6;
+      const cw = W / cols;
+      for (let r = 0; r < rows - 1; r++) {
+        const y = r * ch;
+        for (let c = 0; c < cols; c++) {
+          if (rng.next() >= p) continue;
+          g.globalAlpha = rng.range(0.5, 0.95);
+          g.fillStyle = lit();
+          if (kind === "office") g.fillRect(c * cw + 2, y + ch * 0.22, cw - 4, ch * 0.55);
+          else g.fillRect(c * cw + cw * 0.1, y + ch * 0.16, cw * 0.8, ch * 0.44);
+        }
+      }
+    }
+    // 1층 상가 진열창 + 간판
+    g.globalAlpha = 0.95;
+    const y0 = H - ch;
+    g.fillStyle = "#ffe2b0";
+    for (let c = 0; c < 4; c++) g.fillRect(c * (W / 4) + 4, y0 + ch * 0.3, W / 4 - 8, ch * 0.66);
+    g.fillStyle = ["#ff6b5a", "#5aa0ff", "#5ee08a", "#ffd25a", "#ffffff"][(variant + kind.length) % 5];
+    g.fillRect(6, y0 + 3, W - 12, ch * 0.22);
+    g.globalAlpha = 1;
+  });
+}
+
+/** 바닥에 퍼지는 빛 (가로등 불빛·전조등): 가운데 밝고 가장자리로 사라지는 원형 */
+export function glowTexture() {
+  return canvasTex("glow", 128, 128, (g) => {
+    const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grd.addColorStop(0, "rgba(255,255,255,1)");
+    grd.addColorStop(0.35, "rgba(255,255,255,0.55)");
+    grd.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 128, 128);
   });
 }

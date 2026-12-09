@@ -2,16 +2,16 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cloneConfig, defaultScenario } from "@/sim/config";
-import { DIR_LABEL, ENGINE_VERSION, TURN_LABEL, VEHICLE_LABEL } from "@/sim/types";
+import { DIR_LABEL, DIRS, ENGINE_VERSION, TURN_LABEL, VEHICLE_LABEL, type Turn } from "@/sim/types";
 import { AlertsPanel, GradePanel, MiniMap, VolumePanel } from "./BottomPanels";
 import { AnalysisPage } from "./AnalysisPage";
 import { Icon, type IconName } from "./icons";
 import { SimController, SPEEDS, useController } from "./controller";
 import { Glass, ITSCard, SignalOpsCard, SignalStrip, StatusPill } from "./Overlays";
-import Scene3D, { type CameraApi, type Selection, type ViewOptions } from "./Scene3D";
+import Scene3D, { HUD_COLOR, type CameraApi, type HudTarget, type Selection, type ViewOptions } from "./Scene3D";
 import { ITSSettings, RoadSettings, RunSettings, SignalSettings, TrafficSettings } from "./SettingsPanel";
 import { deleteProject, downloadJSON, listProjects, newProject, saveProject, snapshotScenario, type Project } from "./storage";
-import { Badge, Button, fmt, fmtTime } from "./ui";
+import { Badge, Button, fmt, fmtTime, HelpTip, Term } from "./ui";
 
 const LAST_KEY = "its-sim.lastProject";
 
@@ -31,14 +31,13 @@ const NAV: { id: NavId; icon: IconName; label: string; title: string; errPrefix?
 ];
 
 const VIEW_TOGGLES = [
-  ["showFlow", "교통 흐름 화살표"],
-  ["showQueue", "막히는 구간 색칠"],
-  ["showRisk", "위험 상황 표시"],
-  ["showZones", "ITS 감지 영역"],
-  ["showPaths", "차량 이동 경로 (상세)"],
-  ["shadows", "그림자 (느리면 끄기)"],
-  ["realistic", "사실적 효과 (느리면 끄기)"],
-  ["aiHud", "AI 인식 표시 (감지 박스·연결선)"],
+  ["showQueue", "대기행렬 구간"],
+  ["showRisk", "위험 상황"],
+  ["showZones", "ITS 검지 영역"],
+  ["showPaths", "차량 주행 경로"],
+  ["aiHud", "AI 인식 박스·연결선"],
+  ["shadows", "그림자 (저사양 시 해제)"],
+  ["realistic", "후처리 효과 (저사양 시 해제)"],
 ] as const;
 
 const CAMERAS = [
@@ -64,8 +63,8 @@ export default function SimulatorApp() {
   const [modal, setModal] = useState<ModalId>(null);
   const [page, setPage] = useState<PageId>("live");
   const [selection, setSelection] = useState<Selection>(null);
-  const [view, setView] = useState<ViewOptions>({ showPaths: false, showZones: true, showQueue: true, showRisk: true, showFlow: true, shadows: true, realistic: true, aiHud: true });
-  const [viewMenu, setViewMenu] = useState(false);
+  const [view, setView] = useState<ViewOptions>({ showPaths: false, showZones: true, showQueue: true, showRisk: true, shadows: true, realistic: true, aiHud: true, hudTypes: { car: true, bus: true, truck: true, ped: true }, night: false, focusDir: null, focusTurn: null });
+  const [quick, setQuick] = useState<QuickId | null>(null);
   const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string; snapshot?: string } | null>(null);
   const camera = useRef<CameraApi | null>(null);
 
@@ -147,7 +146,7 @@ export default function SimulatorApp() {
               <Icon name="pause" size={14} className="mr-1 inline -mt-0.5" />일시정지
             </Button>
           ) : (
-            <Button onClick={() => c.start()} variant="primary" className="w-24 whitespace-nowrap py-1.5" disabled={c.errors.length > 0} title={c.errors.length ? "설정 오류를 먼저 고쳐 주세요" : undefined}>
+            <Button onClick={() => c.start()} variant="primary" className="w-24 whitespace-nowrap py-1.5" disabled={c.errors.length > 0} title={c.errors.length ? "설정 오류 수정 필요" : undefined}>
               <Icon name="play" size={14} className="mr-1 inline -mt-0.5" />{c.state === "paused" ? "계속" : c.state === "finished" ? "다시 시작" : "시작"}
             </Button>
           )}
@@ -169,7 +168,7 @@ export default function SimulatorApp() {
           </div>
         </div>
         <span className={`whitespace-nowrap text-[11px] ${saveMsg && !saveMsg.ok ? "text-red-400" : "text-zinc-500"}`} aria-live="polite">
-          {unsaved ? "저장 안 된 변경 있음" : saveMsg?.text}
+          {unsaved ? "미저장 변경" : saveMsg?.text}
         </span>
         <Button variant="ghost" onClick={save}>
           저장
@@ -206,6 +205,17 @@ export default function SimulatorApp() {
             <AnalysisPage c={c} />
           </div>
         ) : (
+        <>
+        <QuickPanel
+          open={quick}
+          setOpen={setQuick}
+          c={c}
+          view={view}
+          setView={setView}
+          onItsDetail={() => setDrawer("its")}
+          onCamera={(k) => camera.current?.preset(k)}
+          counts={{ car: sim.vehicles.filter((v) => v.type === "car").length, bus: sim.vehicles.filter((v) => v.type === "bus").length, truck: sim.vehicles.filter((v) => v.type === "truck").length, ped: sim.peds.length }}
+        />
         <div className="flex min-w-0 flex-1 flex-col">
           <main className="relative min-h-0 flex-1 overflow-hidden">
             <Scene3D c={c} view={view} selection={selection} onSelect={setSelection} cameraApi={camera} />
@@ -230,7 +240,7 @@ export default function SimulatorApp() {
                 {drawer !== "project" && (
                   <div className="border-t border-zinc-800 p-2">
                     <Button variant="ghost" className="w-full" onClick={() => c.setDraft(defaultScenario())}>
-                      기본 데모 설정으로 되돌리기
+                      기본 설정으로 초기화
                     </Button>
                   </div>
                 )}
@@ -240,7 +250,7 @@ export default function SimulatorApp() {
             {/* 떠 있는 카드 */}
             <div className={`pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-3 ${drawer ? "pl-[352px]" : ""}`}>
               <div className="flex items-start justify-between gap-3">
-                {!drawer ? <ITSCard c={c} onDetail={() => setDrawer("its")} /> : <span />}
+                <span />
                 <div className="flex flex-col items-center gap-2">
                   <SignalStrip c={c} />
                   {c.errors.length > 0 ? <ErrorBar c={c} /> : c.lastChange && <LiveToast kind={c.lastChange.kind} running={c.state === "running"} />}
@@ -250,31 +260,6 @@ export default function SimulatorApp() {
               <div className="flex items-end justify-between gap-3">
                 <div className="flex items-end gap-2">
                   <StatusPill c={c} />
-                  <div className="pointer-events-auto relative">
-                    <Button onClick={() => setViewMenu(!viewMenu)} className="whitespace-nowrap bg-zinc-950/80 py-1.5" aria-expanded={viewMenu}>
-                      <Icon name="eye" size={14} className="mr-1 inline -mt-0.5" />보기·시점 ▾
-                    </Button>
-                    {viewMenu && (
-                      <Glass className="absolute bottom-9 left-0 w-56">
-                        <div className="mb-1 text-[11px] font-semibold text-zinc-300">화면에 표시</div>
-                        {VIEW_TOGGLES.map(([k, l]) => (
-                          <label key={k} className="flex cursor-pointer items-center gap-1.5 py-0.5 text-[11px] text-zinc-200">
-                            <input type="checkbox" checked={view[k]} onChange={(e) => setView({ ...view, [k]: e.target.checked })} className="accent-sky-500" />
-                            {l}
-                          </label>
-                        ))}
-                        <div className="mb-1 mt-2 text-[11px] font-semibold text-zinc-300">카메라 시점</div>
-                        <div className="grid grid-cols-3 gap-1">
-                          {CAMERAS.map(([k, l]) => (
-                            <button key={k} onClick={() => camera.current?.preset(k)} className="rounded bg-white/5 py-1 text-[11px] text-zinc-200 hover:bg-white/10">
-                              {l}
-                            </button>
-                          ))}
-                        </div>
-                        <p className="mt-2 text-[10px] leading-snug text-zinc-500">드래그: 회전 · 오른쪽 드래그: 이동 · 휠: 확대</p>
-                      </Glass>
-                    )}
-                  </div>
                 </div>
                 {selection && <SelectionInfo c={c} selection={selection} onClose={() => setSelection(null)} />}
               </div>
@@ -289,20 +274,23 @@ export default function SimulatorApp() {
             <AlertsPanel c={c} />
           </section>
         </div>
+        </>
         )}
       </div>
 
       {modal === "help" && (
         <Modal title="사용 방법" onClose={() => setModal(null)}>
-          <ol className="flex list-decimal flex-col gap-1.5 pl-4 text-xs leading-relaxed text-zinc-300">
-            <li>▶ 시작을 누르면 기본 데모(출근시간 교차로)가 바로 실행돼요.</li>
-            <li>왼쪽 위 카드에서 ITS 시스템을 켜고 끄면 실행 중에도 바로 반영돼요. AI 횡단보도를 켜면 교통섬에 전광판·카메라가 설치돼요.</li>
-            <li>왼쪽 메뉴에서 교통량(평상시·출근·퇴근)과 신호 시간을 바꾸면 화면에 바로 반영돼요. 도로 모양을 바꾸면 교차로를 새로 만들어요.</li>
-            <li>3D 화면은 드래그로 회전, 오른쪽 드래그로 이동, 휠로 확대해요. 차·보행자·신호등을 클릭하면 상태가 보여요.</li>
-            <li>왼쪽 위 그래프·지표는 ITS를 켜고 끌 때마다 바뀌는 흐름을 보여 줘요. 정확히 비교하려면 같은 조건에서 처음부터 다시 실행해 보세요.</li>
-          </ol>
+          <ul className="flex list-disc flex-col gap-1.5 pl-4 text-xs leading-relaxed text-zinc-300">
+            <li>▶ 시작: 기본 시나리오(출근 시간대) 실행</li>
+            <li>간편 조정 (좌측 접이식 탭): 주·야간, ITS 시스템 켜기/끄기, 차로 강조, 보기·시점. 탭 클릭 시 패널 펼침</li>
+            <li>좌측 메뉴: 도로 구조·교통량·신호시간 설정 (도로 구조 변경 시 교차로 재생성)</li>
+            <li>3D 화면: 드래그 회전 · 우클릭 드래그 이동 · 휠 확대 · 차량/보행자/신호등 클릭 시 상세 정보</li>
+            <li>차로 강조: 진입 방향·회전 방향 선택 시 해당 차량만 표시, 나머지 반투명</li>
+            <li>통계·분석 탭: 상세 결과, 분석 자료별 엑셀 다운로드</li>
+            <li>용어 옆 ? 아이콘: 마우스를 올리면 설명 표시</li>
+          </ul>
           <div className="mt-3 rounded border border-amber-900/60 bg-amber-950/30 p-2 text-[11px] leading-relaxed text-amber-300">
-            모든 결과는 가상 시뮬레이션 결과예요. 위험 점수는 실제 사고 확률이 아니며, AI 횡단보도는 실제 영상 AI가 아닌 규칙 기반 가상 감지입니다.
+            모든 결과는 가상 시뮬레이션 결과. 가상 위험도는 실제 사고 확률 아님. AI 횡단보도는 규칙 기반 가상 검지.
           </div>
         </Modal>
       )}
@@ -315,11 +303,7 @@ function LiveToast({ kind, running }: { kind: "live" | "rebuild"; running: boole
     <Glass className="border-emerald-700/60">
       <div className="flex items-center gap-2 text-[12px] text-emerald-200" role="status">
         <span aria-hidden>✓</span>
-        {kind === "live"
-          ? running
-            ? "바뀐 설정이 지금 화면에 바로 반영됐어요"
-            : "설정이 반영됐어요. ▶ 시작을 누르면 바뀐 조건으로 움직여요"
-          : "도로 모양이 바뀌어 교차로를 새로 만들었어요"}
+        {kind === "live" ? (running ? "설정 반영됨" : "설정 반영됨 · ▶ 시작 시 적용") : "도로 구조 변경 · 교차로 재생성"}
       </div>
     </Glass>
   );
@@ -330,14 +314,14 @@ function ErrorBar({ c }: { c: SimController }) {
   return (
     <Glass className="max-w-[460px] border-red-700/60">
       <div role="alert">
-        <div className="mb-1 text-[12px] font-semibold text-red-300">설정을 확인해 주세요 · 고치면 바로 반영돼요</div>
+        <div className="mb-1 text-[12px] font-semibold text-red-300">설정 오류 · 수정 시 즉시 반영</div>
         <ul className="text-[11px] text-red-300">
           {c.errors.slice(0, 3).map((e, i) => (
             <li key={i}>• {e.message}</li>
           ))}
         </ul>
         <Button onClick={() => c.setDraft(c.applied)} className="mt-1.5 whitespace-nowrap">
-          마지막으로 반영된 값으로 되돌리기
+          마지막 반영값으로 복원
         </Button>
       </div>
     </Glass>
@@ -382,7 +366,7 @@ function ProjectDrawer({
         <Button onClick={() => downloadJSON(`${project.name}.json`, { ...project, current: c.draft, exportedAt: new Date().toISOString(), engineVersion: ENGINE_VERSION })}>파일로 내보내기</Button>
         <Button onClick={() => onOpen(newProject("새 프로젝트", defaultScenario()))}>새 프로젝트</Button>
       </div>
-      <p className="text-[11px] text-zinc-500">이 브라우저에만 저장돼요. 다른 기기에서는 보이지 않아요.</p>
+      <p className="text-[11px] text-zinc-500">현재 브라우저에만 저장 (다른 기기와 공유 안 됨)</p>
 
       {project.scenarios.length > 0 && (
         <div>
@@ -419,7 +403,7 @@ function ProjectDrawer({
                 <Button
                   variant="ghost"
                   onClick={() => {
-                    if (!window.confirm(`'${p.name}' 프로젝트를 삭제할까요? 되돌릴 수 없어요.`)) return;
+                    if (!window.confirm(`'${p.name}' 프로젝트 삭제 (복구 불가)`)) return;
                     deleteProject(p.id);
                     setList(listProjects());
                   }}
@@ -429,7 +413,7 @@ function ProjectDrawer({
               </div>
             </li>
           ))}
-          {!list.length && <li className="text-[11px] text-zinc-500">아직 저장된 프로젝트가 없어요.</li>}
+          {!list.length && <li className="text-[11px] text-zinc-500">저장된 프로젝트 없음</li>}
         </ul>
       </div>
     </div>
@@ -438,44 +422,44 @@ function ProjectDrawer({
 
 function SelectionInfo({ c, selection, onClose }: { c: SimController; selection: NonNullable<Selection>; onClose: () => void }) {
   const sim = c.sim;
-  let rows: [string, string][] = [];
+  let rows: [string, string, string?][] = [];
   let title = "";
   if (selection.kind === "vehicle") {
     const v = sim.vehicles.find((x) => x.id === selection.id);
-    if (!v) rows = [["상태", "교차로를 빠져나갔어요"]];
+    if (!v) rows = [["상태", "교차로 통과 완료"]];
     else {
       title = `${VEHICLE_LABEL[v.type]} #${v.id}`;
       rows = [
-        ["가는 길", `${DIR_LABEL[v.path.from]}쪽 → ${DIR_LABEL[v.path.to]}쪽 ${TURN_LABEL[v.path.turn]}${v.path.channelized ? " (교통섬)" : ""}`],
+        ["이동 경로", `${DIR_LABEL[v.path.from]}쪽 → ${DIR_LABEL[v.path.to]}쪽 ${TURN_LABEL[v.path.turn]}${v.path.channelized ? " (도류화)" : ""}`],
         ["속도", `${fmt(v.v * 3.6)} km/h`],
-        ["멈춰 있던 시간", `${fmt(v.waitTime)} 초`],
-        ["운전 습관", v.aggressive ? "과속하는 편" : "보통"],
-        ["AI 경고", v.warned ? (v.complied ? "받고 속도 줄임" : "받았지만 무시") : "-"],
+        ["정지지체", `${fmt(v.waitTime)} 초`, "이 차량이 5km/h 이하로 정지해 있던 누적 시간"],
+        ["운전 성향", v.aggressive ? "공격적" : "보통", "공격적 운전자: 도류화 차로 과속, 보행자 양보 안 함"],
+        ["AI 경고", v.warned ? (v.complied ? "수신 · 감속" : "수신 · 무시") : "-"],
       ];
     }
   } else if (selection.kind === "ped") {
     const p = sim.peds.find((x) => x.id === selection.id);
-    if (!p) rows = [["상태", "다 건넜어요"]];
+    if (!p) rows = [["상태", "횡단 완료"]];
     else {
       title = `보행자 #${p.id}`;
       rows = [
-        ["횡단보도", `${DIR_LABEL[p.crosswalk.arm]}쪽 ${p.crosswalk.kind === "slip" ? "교통섬" : "신호"} 횡단보도`],
-        ["상태", p.state === "waiting" ? "기다리는 중" : p.stranded ? "건너는 중 (빨간불로 바뀜)" : "건너는 중"],
-        ["걷는 속도", `${fmt(p.speed, 2)} m/s${p.slow ? " (천천히 걷는 분)" : ""}`],
-        ["진행", `${fmt(p.t * 100, 0)}%`],
-        ["기다린 시간", `${fmt((p.state === "waiting" ? sim.t : p.startT) - p.arriveT)} 초`],
+        ["횡단보도", `${DIR_LABEL[p.crosswalk.arm]}쪽 ${p.crosswalk.kind === "slip" ? "도류화(비신호)" : "신호"} 횡단보도`],
+        ["상태", p.state === "waiting" ? "대기" : p.stranded ? "횡단 중 (잔류)" : "횡단 중", p.stranded ? "보행신호가 적색으로 바뀐 뒤에도 횡단보도 위에 남아 있음" : undefined],
+        ["보행속도", `${fmt(p.speed, 2)} m/s${p.slow ? " (교통약자)" : ""}`],
+        ["횡단 진행률", `${fmt(p.t * 100, 0)}%`],
+        ["보행 대기시간", `${fmt((p.state === "waiting" ? sim.t : p.startT) - p.arriveT)} 초`],
       ];
     }
   } else {
     const s = sim.headSignal(selection.dir);
     const info = sim.signalInfo();
-    const L = (x: string) => (x === "G" ? "초록불" : x === "Y" ? "노란불" : "빨간불");
+    const L = (x: string) => (x === "G" ? "녹색" : x === "Y" ? "황색" : "적색");
     title = `${DIR_LABEL[selection.dir]}쪽 신호등`;
     rows = [
       ["직진", L(s.T)],
       ["좌회전", L(s.L)],
-      ["남은 시간", `${fmt(info.remain, 0)} 초`],
-      ["줄 선 차량", `${sim.queueByDir[selection.dir]} 대`],
+      ["잔여 시간", `${fmt(info.remain, 0)} 초`],
+      ["대기행렬", `${sim.queueByDir[selection.dir]} 대`],
     ];
   }
   return (
@@ -489,14 +473,198 @@ function SelectionInfo({ c, selection, onClose }: { c: SimController; selection:
       }
     >
       <dl className="grid grid-cols-[84px_1fr] gap-y-0.5 text-[11px]">
-        {rows.map(([k, v]) => (
+        {rows.map(([k, v, tip]) => (
           <div key={k} className="contents">
-            <dt className="text-zinc-400">{k}</dt>
+            <dt className="text-zinc-400">
+              <Term tip={tip}>{k}</Term>
+            </dt>
             <dd className="text-zinc-100">{v}</dd>
           </div>
         ))}
       </dl>
     </Glass>
+  );
+}
+
+const HUD_TARGETS: { id: HudTarget; label: string }[] = [
+  { id: "car", label: "승용차" },
+  { id: "bus", label: "버스" },
+  { id: "truck", label: "화물차" },
+  { id: "ped", label: "보행자" },
+];
+
+/** AI 감지 박스 대상 선택: 선택한 차종(보행자 포함)에만 박스 표시. 대상별 박스 색 구분 */
+function HudTypeFilter({ view, setView, counts }: { view: ViewOptions; setView: (v: ViewOptions) => void; counts: Record<HudTarget, number> }) {
+  const off = !view.aiHud;
+  return (
+    <fieldset className={`mt-2 ${off ? "opacity-50" : ""}`} disabled={off}>
+      <legend className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-zinc-300">
+        AI 감지 박스 대상
+        <HelpTip text="선택한 차종·보행자에만 감지 박스 표시. 박스 색으로 대상 구분 (AI 인식 박스·연결선 켜짐 상태에서 적용)" />
+      </legend>
+      <div className="grid grid-cols-2 gap-1">
+        {HUD_TARGETS.map((t) => (
+          <label key={t.id} className={`flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-[11px] ${view.hudTypes[t.id] ? "bg-white/10 text-zinc-100" : "bg-white/[0.03] text-zinc-500"}`}>
+            <input type="checkbox" checked={view.hudTypes[t.id]} onChange={(e) => setView({ ...view, hudTypes: { ...view.hudTypes, [t.id]: e.target.checked } })} className="accent-sky-500" />
+            <span className="inline-block h-2.5 w-2.5 rounded-sm border-2" style={{ borderColor: HUD_COLOR[t.id] }} aria-hidden />
+            {t.label}
+            <span className="ml-auto tabular-nums text-zinc-500">{counts[t.id]}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+type QuickId = "daynight" | "its" | "focus" | "view";
+const QUICK: { id: QuickId; icon: React.ReactNode; label: string }[] = [
+  { id: "daynight", icon: <span className="text-base leading-none">☀</span>, label: "주·야간" },
+  { id: "its", icon: <Icon name="its" size={18} />, label: "ITS" },
+  { id: "focus", icon: <span className="text-base leading-none">◎</span>, label: "차로 강조" },
+  { id: "view", icon: <Icon name="eye" size={18} />, label: "보기·시점" },
+];
+
+/** 간편 조정: 좌측에 접힌 탭 → 클릭 시 오른쪽으로 패널이 펼쳐짐 (3D 화면은 그만큼 줄어듦) */
+function QuickPanel({
+  open,
+  setOpen,
+  c,
+  view,
+  setView,
+  onItsDetail,
+  onCamera,
+  counts,
+}: {
+  open: QuickId | null;
+  setOpen: (q: QuickId | null) => void;
+  c: SimController;
+  view: ViewOptions;
+  setView: (v: ViewOptions) => void;
+  onItsDetail: () => void;
+  onCamera: (k: (typeof CAMERAS)[number][0]) => void;
+  counts: Record<HudTarget, number>;
+}) {
+  const itsOn = (["pedExtension", "smart", "aiCrosswalk"] as const).filter((k) => c.draft.its[k].enabled).length;
+  const focusOn = view.focusDir !== null || view.focusTurn !== null;
+  const badge: Record<QuickId, React.ReactNode> = {
+    daynight: <span className={`text-[9px] ${view.night ? "text-indigo-300" : "text-amber-300"}`}>{view.night ? "야간" : "주간"}</span>,
+    its: <span className="text-[9px] text-sky-300">{itsOn}/3</span>,
+    focus: focusOn ? <span className="h-1.5 w-1.5 rounded-full bg-sky-400" /> : null,
+    view: null,
+  };
+  return (
+    <div className="flex shrink-0 border-r border-zinc-800 bg-[#0f1013]">
+      {/* 접힌 탭 */}
+      <div className="flex w-[52px] flex-col items-center gap-1 py-2" role="tablist" aria-label="간편 조정" aria-orientation="vertical">
+        <button onClick={() => setOpen(open ? null : "daynight")} className="mb-1 w-11 rounded py-0.5 text-base leading-none text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100" aria-label={open ? "간편 조정 접기" : "간편 조정 펼치기"} title={open ? "접기" : "펼치기"}>
+          {open ? "«" : "»"}
+        </button>
+        {QUICK.map((q) => (
+          <button
+            key={q.id}
+            role="tab"
+            aria-selected={open === q.id}
+            onClick={() => setOpen(open === q.id ? null : q.id)}
+            className={`flex w-11 flex-col items-center gap-0.5 rounded-md py-1.5 text-[9.5px] leading-tight ${open === q.id ? "bg-sky-900/60 text-sky-200" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"}`}
+          >
+            {q.icon}
+            <span className="whitespace-nowrap">{q.label}</span>
+            {badge[q.id]}
+          </button>
+        ))}
+      </div>
+      {/* 펼친 패널 */}
+      <div className={`overflow-hidden transition-[width] duration-200 ${open ? "w-[300px]" : "w-0"}`} aria-hidden={!open}>
+        {open && (
+          <div className="flex h-full w-[300px] flex-col border-l border-zinc-800">
+            <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
+              <h2 className="text-sm font-semibold">{QUICK.find((q) => q.id === open)?.label}</h2>
+              <button onClick={() => setOpen(null)} aria-label="간편 조정 접기" className="text-zinc-400 hover:text-zinc-100">
+                «
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3 text-[11px]">
+              {open === "daynight" && (
+                <div className="grid grid-cols-2 gap-2" role="group" aria-label="주간·야간">
+                  {(
+                    [
+                      [false, "☀ 주간"],
+                      [true, "☾ 야간"],
+                    ] as const
+                  ).map(([n, label]) => (
+                    <button key={label} aria-pressed={view.night === n} onClick={() => setView({ ...view, night: n })} className={`rounded-md py-3 text-[12px] font-medium ${view.night === n ? (n ? "bg-indigo-700 text-white" : "bg-amber-600 text-white") : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {open === "its" && <ITSCard c={c} onDetail={onItsDetail} className="w-full !bg-transparent !p-0 !shadow-none !border-0" />}
+              {open === "focus" && <FocusControl view={view} setView={setView} />}
+              {open === "view" && (
+                <>
+                  <div className="mb-1 font-semibold text-zinc-300">표시 항목</div>
+                  {VIEW_TOGGLES.map(([k, l]) => (
+                    <label key={k} className="flex cursor-pointer items-center gap-1.5 py-0.5 text-zinc-200">
+                      <input type="checkbox" checked={view[k]} onChange={(e) => setView({ ...view, [k]: e.target.checked })} className="accent-sky-500" />
+                      {l}
+                    </label>
+                  ))}
+                  <HudTypeFilter view={view} setView={setView} counts={counts} />
+                  <div className="mb-1 mt-3 font-semibold text-zinc-300">카메라 시점</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {CAMERAS.map(([k, l]) => (
+                      <button key={k} onClick={() => onCamera(k)} className="rounded bg-white/5 py-1 text-zinc-200 hover:bg-white/10">
+                        {l}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-[10px] leading-snug text-zinc-500">드래그 회전 · 우클릭 드래그 이동 · 휠 확대</p>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 차로 강조: 진입 방향·회전 방향을 고르면 해당 차량만 또렷하게, 나머지는 반투명 */
+function FocusControl({ view, setView }: { view: ViewOptions; setView: (v: ViewOptions) => void }) {
+  const active = view.focusDir !== null || view.focusTurn !== null;
+  const turns: (Turn | null)[] = [null, "L", "T", "R"];
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="flex items-center gap-1 font-semibold text-zinc-200">
+        진입 방향 · 회전 방향
+        <HelpTip text="선택한 진입 방향·회전 방향의 차량만 표시하고 나머지 차량은 반투명 처리" />
+      </span>
+      <select
+        aria-label="강조할 진입 방향"
+        value={view.focusDir ?? ""}
+        onChange={(e) => setView({ ...view, focusDir: (e.target.value || null) as ViewOptions["focusDir"] })}
+        className="w-full rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-100"
+      >
+        <option value="">전체 방향</option>
+        {DIRS.map((d) => (
+          <option key={d} value={d}>
+            {DIR_LABEL[d]}쪽 진입
+          </option>
+        ))}
+      </select>
+      <div className="grid grid-cols-4 overflow-hidden rounded border border-zinc-700" role="group" aria-label="강조할 회전 방향">
+        {turns.map((t) => (
+          <button key={t ?? "all"} aria-pressed={view.focusTurn === t} onClick={() => setView({ ...view, focusTurn: t })} className={`whitespace-nowrap px-1.5 py-1 ${view.focusTurn === t ? "bg-sky-700 text-white" : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"}`}>
+            {t ? TURN_LABEL[t] : "전체"}
+          </button>
+        ))}
+      </div>
+      {active && (
+        <button onClick={() => setView({ ...view, focusDir: null, focusTurn: null })} className="self-start rounded bg-white/5 px-2 py-1 text-zinc-300 hover:bg-white/10" aria-label="차로 강조 해제">
+          ✕ 강조 해제
+        </button>
+      )}
+    </div>
   );
 }
 

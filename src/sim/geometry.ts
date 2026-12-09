@@ -46,7 +46,30 @@ function lineIntersect(p1: Vec2, d1: Vec2, p2: Vec2, d2: Vec2): Vec2 | null {
   return add(p1, mul(d1, t));
 }
 
-function bezier(a: Vec2, c: Vec2, b: Vec2, n = 14): Vec2[] {
+/** 3차 베지어 (양 끝 접선 유지 → 차로 분기·합류 S자 곡선) */
+function bezier3(a: Vec2, c1: Vec2, c2: Vec2, b: Vec2, n = 12): Vec2[] {
+  const out: Vec2[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const u = 1 - t;
+    const k0 = u * u * u;
+    const k1 = 3 * u * u * t;
+    const k2 = 3 * u * t * t;
+    const k3 = t * t * t;
+    out.push(v2(k0 * a.x + k1 * c1.x + k2 * c2.x + k3 * b.x, k0 * a.y + k1 * c1.y + k2 * c2.y + k3 * b.y));
+  }
+  return out;
+}
+
+/** 폴리라인을 오른쪽(+)/왼쪽(-)으로 평행 이동 */
+function offsetLine(pts: Vec2[], d: number): Vec2[] {
+  return pts.map((p, k) => {
+    const h = k < pts.length - 1 ? norm(sub(pts[k + 1], p)) : norm(sub(p, pts[k - 1]));
+    return add(p, mul(rightOf(h), d));
+  });
+}
+
+export function bezier(a: Vec2, c: Vec2, b: Vec2, n = 14): Vec2[] {
   const out: Vec2[] = [];
   for (let i = 0; i <= n; i++) {
     const t = i / n;
@@ -171,6 +194,7 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
 
   const paths: Path[] = [];
   const polygons: Polygon[] = [];
+  const slipOuter: Partial<Record<Dir, Vec2[]>> = {};
   const marks: LaneMark[] = [];
   const boards: Network["boards"] = [];
   const aiPoles: Network["aiPoles"] = [];
@@ -218,15 +242,21 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
           const B = add(K, mul(OUT_DIR[t], Rb));
           const sA = qB + Ra;
           const sB = qA + Rb;
+          // 분기·합류는 S자 테이퍼(접선 연속)로, 회전부는 2차 곡선으로 이어 차로가 자연스럽게 휘어지게 함
+          const TAPER = 26;
           const start = at(d, L, inQ(i));
-          const taper = at(d, sA + 18, inQ(i));
-          const merge = at(t, sB + 16, outQ(j));
+          const p0 = at(d, sA + TAPER, inQ(i));
+          const diverge = bezier3(p0, at(d, sA + (TAPER * 2) / 3, inQ(i)), at(d, sA + TAPER / 3, qA), A, 10);
+          const curve = bezier(A, K, B, 20);
+          const p1 = at(t, sB + TAPER, outQ(j));
+          const mergeC = bezier3(B, at(t, sB + TAPER / 3, -qB), at(t, sB + (TAPER * 2) / 3, outQ(j)), p1, 10);
           const end = at(t, L, outQ(j));
-          const curve = bezier(A, K, B, 18);
-          pts = [start, taper, ...curve, merge, end];
+          pts = [start, ...diverge, ...curve.slice(1), ...mergeC.slice(1), end];
+          const iA = 1 + diverge.length - 1;
+          const iB = iA + curve.length - 1;
           const cum = cumulative(pts);
-          turnStartS = cum[2];
-          turnEndS = cum[pts.length - 3];
+          turnStartS = cum[iA];
+          turnEndS = cum[iB];
           stopS = turnStartS; // 신호 정지선 없음 (양보 운영)
           entryS = turnStartS;
           exitS = cum[pts.length - 2];
@@ -267,26 +297,28 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
               ],
             });
           }
-          // 슬립차로 노면 & 분리섬
-          const curveOuter = curve.map((p, k) => {
-            const h = k < curve.length - 1 ? norm(sub(curve[k + 1], p)) : norm(sub(p, curve[k - 1]));
-            return add(p, mul(rightOf(h), w / 2 + 0.2));
-          });
-          const curveInner = curve.map((p, k) => {
-            const h = k < curve.length - 1 ? norm(sub(curve[k + 1], p)) : norm(sub(p, curve[k - 1]));
-            return add(p, mul(rightOf(h), -(w / 2 + 0.2)));
-          });
-          const taperOuterA = at(d, sA + 18, info.win);
-          const taperOuterB = at(t, sB + 16, -tInfo.wout);
-          polygons.push({ kind: "road", pts: [taperOuterA, ...curveOuter, taperOuterB, at(t, sB + 16, -tInfo.wout + 0.1), ...curveInner.slice().reverse(), at(d, sA + 18, info.win - 0.1)] });
+          // 슬립차로 노면: 분기부터 합류까지 차로 중심선을 양쪽으로 평행 이동한 띠 (바깥 경계 = 진입·진출 도로 가장자리와 이어짐)
+          const slipLine = pts.slice(1, -1);
+          const outer = offsetLine(slipLine, w / 2);
+          const inner = offsetLine(slipLine, -(w / 2 + 0.05));
+          slipOuter[d] = outer;
+          polygons.push({ kind: "road", pts: [...outer, ...inner.slice().reverse()] });
           if (cfg.channelIsland) {
-            const corner = add(mul(rightOf(IN_DIR[d]), info.win + 0.3), mul(rightOf(IN_DIR[t]), -(tInfo.wout + 0.3)));
-            const islandA = add(curveInner[2], mul(OUT_DIR[d], -0.5));
-            const islandB = add(curveInner[curveInner.length - 3], mul(OUT_DIR[t], -0.5));
-            polygons.push({
-              kind: "island",
-              pts: [at(d, Math.max(cwNear + CROSSWALK_WIDTH + 0.6, sA - 4), info.win + 0.3), corner, at(t, Math.max(cwNear + CROSSWALK_WIDTH + 0.6, sB - 4), -(tInfo.wout + 0.3)), islandB, ...curveInner.slice(3, -3).reverse(), islandA].reverse(),
-            });
+            // 분리섬: 두 도로 가장자리(+30cm)와 슬립차로 안쪽 경계로 둘러싸인 영역
+            const rd = rightOf(IN_DIR[d]);
+            const rt = rightOf(IN_DIR[t]);
+            const qd = info.win + 0.3;
+            const qt = -(tInfo.wout + 0.3);
+            const dot = (p: Vec2, u: Vec2) => p.x * u.x + p.y * u.y;
+            const corner = add(mul(rd, qd), mul(rt, qt));
+            const rim = inner.slice(iA - 1, iB).filter((p) => dot(p, rd) > qd + 0.4 && dot(p, rt) < qt - 0.4);
+            if (rim.length >= 2) {
+              const first = rim[0];
+              const last = rim[rim.length - 1];
+              const onD = add(first, mul(rd, qd - dot(first, rd)));
+              const onT = add(last, mul(rt, qt - dot(last, rt)));
+              polygons.push({ kind: "island", pts: [corner, onD, ...rim, onT] });
+            }
           }
         }
         const cum = cumulative(pts);
@@ -364,10 +396,18 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
   const signalHeads = signalPoles.map((p) => ({ dir: p.dir, pos: add(p.base, mul(p.armDir, p.heads[0].offset)) }));
   const pedHeads = crosswalks
     .filter((c) => c.signalized)
-    .flatMap((c) => [
-      { crosswalkId: c.id, pos: add(c.a, mul(norm(sub(c.a, c.b)), 0.9)), face: norm(sub(c.b, c.a)) },
-      { crosswalkId: c.id, pos: add(c.b, mul(norm(sub(c.b, c.a)), 0.9)), face: norm(sub(c.a, c.b)) },
-    ]);
+    .flatMap((c) => {
+      // 보행신호등은 횡단보도 가장자리(교차로 바깥쪽 끝선 옆)에 세움
+      const along = norm(sub(c.b, c.a));
+      const side0 = rightOf(along);
+      const mid = mul(add(c.a, c.b), 0.5);
+      const side = dist(add(mid, side0), v2(0, 0)) > dist(mid, v2(0, 0)) ? side0 : mul(side0, -1);
+      const edge = mul(side, c.width / 2 + 0.5);
+      return [
+        { crosswalkId: c.id, pos: add(add(c.a, mul(along, -0.6)), edge), face: along },
+        { crosswalkId: c.id, pos: add(add(c.b, mul(along, 0.6)), edge), face: mul(along, -1) },
+      ];
+    });
 
   // 검지 영역
   for (const d of DIRS) {
@@ -389,7 +429,18 @@ export function buildNetwork(cfg: IntersectionConfig): Network {
     DIRS.map((d) => [d, arms[d].inLanes.map((l, i) => ({ turns: l.turns, center: [at(d, L, inQ(i)), at(d, stopDist, inQ(i))] }))]),
   ) as Network["inLanes"];
 
-  return { half, armLength: L, laneWidth: w, paths, crosswalks, marks, polygons, signalHeads, signalPoles, pedHeads, boards, aiPoles, detectZones, inLanes };
+  return { half, armLength: L, laneWidth: w, paths, crosswalks, marks, polygons, signalHeads, signalPoles, pedHeads, boards, aiPoles, detectZones, inLanes, slipOuter };
 }
 
 export { projectS };
+
+/** 점이 다각형 내부에 있는지 (짝수-홀수 규칙) */
+export function pointInPolygon(p: Vec2, poly: Vec2[]) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i];
+    const b = poly[j];
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) c = !c;
+  }
+  return c;
+}

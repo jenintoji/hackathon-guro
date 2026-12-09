@@ -3,7 +3,7 @@
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { add, mul, norm, sub } from "@/sim/geometry";
+import { add, mul, norm, pointInPolygon, sub } from "@/sim/geometry";
 import type { BoardState, Network, SignalColor, SignalPole, Vec2 } from "@/sim/types";
 import { type SimController, useController } from "./controller";
 import { boardSize, drawBoard, preloadBoards, type PedBoardType } from "./LedBoard";
@@ -195,7 +195,7 @@ export function SignalPoles({ c, net, onSelect }: { c: SimController; net: Netwo
   );
 }
 
-/** 보행 신호등 (세로형 2색 + 잔여시간 표시기 + 음향신호기) */
+/** 보행 신호등 (세로형 2색 + 잔여시간 표시기). 횡단보도 가장자리에 설치 */
 export function PedSignals({ c, net }: { c: SimController; net: Network }) {
   useController(c);
   const refs = useRef<Record<string, { stop: THREE.MeshStandardMaterial; walk: THREE.MeshStandardMaterial; bar: THREE.Mesh }[]>>({});
@@ -231,11 +231,7 @@ export function PedSignals({ c, net }: { c: SimController; net: Network }) {
               <cylinderGeometry args={[0.07, 0.09, 3.6, 8]} />
             </mesh>
             <group rotation={[0, rot, 0]}>
-              {/* 음향신호기 (노란 버튼함) — 보행자 쪽을 향함 */}
-              <mesh position={[0, 1.15, -0.12]}>
-                <boxGeometry args={[0.2, 0.3, 0.12]} />
-                <meshStandardMaterial color="#f2c200" />
-              </mesh>
+
               {/* 신호등 본체 */}
               <group position={[0, 2.75, 0.12]}>
                 <mesh material={housingMat}>
@@ -386,7 +382,7 @@ function BoardScreens({ board, state, pedType }: { board: Network["boards"][numb
   );
 }
 
-/** 횡단보도 주변 시설: 점자블록·볼라드 */
+/** 횡단보도 주변 시설: 점자블록(보도 안에만)·볼라드 */
 export function CrosswalkFurniture({ net }: { net: Network }) {
   const data = useMemo(() => {
     const tiles: { p: Vec2; ang: number; w: number }[] = [];
@@ -398,7 +394,11 @@ export function CrosswalkFurniture({ net }: { net: Network }) {
         [cw.a, mul(along, -1)],
         [cw.b, along],
       ] as const) {
-        tiles.push({ p: add(end, mul(out, 0.6)), ang, w: cw.width * 0.9 });
+        // 점자블록은 보도에만: 차도·교차로·교통섬·분리대 면에 걸치면 생략
+        const p = add(end, mul(out, 0.6));
+        const side = { x: -along.y, y: along.x };
+        const probes = [p, add(p, mul(side, cw.width * 0.45)), add(p, mul(side, -cw.width * 0.45)), add(p, mul(out, 0.3))];
+        if (!probes.some((q) => net.polygons.some((pg) => pointInPolygon(q, pg.pts)))) tiles.push({ p, ang, w: cw.width * 0.9 });
         if (cw.kind === "main") {
           // 차량 진입 방지 볼라드: 횡단보도 진입부 양쪽
           const side = { x: -along.y, y: along.x };

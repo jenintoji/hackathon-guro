@@ -5,7 +5,8 @@ import { DIRS, DIR_LABEL, type Dir, type SignalColor } from "@/sim/types";
 import { type SimController, useController } from "./controller";
 import { BOARD_CASE_INFO, LedBoard } from "./LedBoard";
 import { LineChart } from "./LineChart";
-import { fmt, fmtTime } from "./ui";
+import { fmt, fmtTime, HelpTip, Term } from "./ui";
+import { GLOSSARY } from "./kpiDefs";
 
 /** 반투명 떠 있는 카드 */
 export function Glass({ title, children, className = "", right }: { title?: string; children: React.ReactNode; className?: string; right?: React.ReactNode }) {
@@ -22,7 +23,7 @@ export function Glass({ title, children, className = "", right }: { title?: stri
   );
 }
 
-const COLOR_TXT: Record<SignalColor, string> = { G: "초록", Y: "노랑", R: "빨강" };
+const COLOR_TXT: Record<SignalColor, string> = { G: "녹색", Y: "황색", R: "적색" };
 const COLOR_BG: Record<SignalColor, string> = { G: "bg-green-500", Y: "bg-yellow-400", R: "bg-red-500" };
 const ARROW: Record<Dir, string> = { N: "↓", E: "←", S: "↑", W: "→" };
 
@@ -37,7 +38,7 @@ export function SignalStrip({ c }: { c: SimController }) {
         const s = sim.headSignal(d);
         const main: SignalColor = s.T === "G" || s.L === "G" ? "G" : s.T === "Y" || s.L === "Y" ? "Y" : "R";
         return (
-          <div key={d} className="flex flex-col items-center gap-0.5" title={`${DIR_LABEL[d]}쪽 진입: 직진 ${COLOR_TXT[s.T]}, 좌회전 ${COLOR_TXT[s.L]}`}>
+          <div key={d} className="flex flex-col items-center gap-0.5" title={`${DIR_LABEL[d]}쪽 진입: 직진 ${COLOR_TXT[s.T]}, 좌회전 ${COLOR_TXT[s.L]}`} aria-label={`${DIR_LABEL[d]}쪽 진입 직진 ${COLOR_TXT[s.T]} 좌회전 ${COLOR_TXT[s.L]}`}>
             <span className="text-[10px] text-zinc-400">
               {DIR_LABEL[d]}쪽 {ARROW[d]}
             </span>
@@ -48,7 +49,7 @@ export function SignalStrip({ c }: { c: SimController }) {
         );
       })}
       <div className="ml-1 border-l border-white/10 pl-3 text-center">
-        <div className="text-[10px] text-zinc-400">남은 시간</div>
+        <div className="text-[10px] text-zinc-400">잔여 시간</div>
         <div className="font-mono text-lg font-bold tabular-nums leading-none">{fmt(info.remain, 0)}초</div>
       </div>
     </Glass>
@@ -66,23 +67,23 @@ export function SignalOpsCard({ c }: { c: SimController }) {
   const cycle = s.nsGreen + s.nsLeftGreen + s.ewGreen + s.ewLeftGreen + 4 * (s.yellow + s.allRed);
   const next = sim.phases[(sim.phaseIdx + 1) % sim.phases.length];
   const xy = (d: Dir) => sim.series.slice(-30).map((p) => ({ x: p.t, y: p.queueByDir[d] }));
-  const stage = info.stage === "G" ? "초록불" : info.stage === "Y" ? "노란불" : "모두 빨간불";
+  const stage = info.stage === "G" ? "녹색" : info.stage === "Y" ? "황색" : "전적색";
   return (
-    <Glass title="신호 운영 현황" className="w-[370px]" right={c.applied.its.smart.enabled ? <span className="text-[10px] text-sky-300">스마트 제어 중</span> : <span className="text-[10px] text-zinc-500">고정 신호</span>}>
+    <Glass title="신호 운영 현황" className="w-[370px]" right={c.applied.its.smart.enabled ? <span className="text-[10px] text-sky-300">감응 제어 중</span> : <span className="text-[10px] text-zinc-500">정주기 신호</span>}>
       <div className="grid grid-cols-[0.8fr_1.1fr_1.1fr] gap-1.5">
-        <Stat label="신호 한 바퀴" value={`${cycle}초`} />
-        <Stat label="지금 신호" value={STEP_NAME[info.phaseId]} sub={`${stage} ${fmt(info.remain, 0)}초`} />
-        <Stat label="다음 신호" value={STEP_NAME[next.id]} />
+        <Stat label="신호주기" value={`${cycle}초`} />
+        <Stat label="현재 현시" value={STEP_NAME[info.phaseId]} sub={`${stage} ${fmt(info.remain, 0)}초`} />
+        <Stat label="다음 현시" value={STEP_NAME[next.id]} />
       </div>
       {(info.extending || info.greenEnd !== info.baseGreen) && info.stage === "G" && (
         <div className="mt-1.5 rounded bg-emerald-950/60 px-2 py-1 text-[11px] text-emerald-300">
           {info.extending
-            ? `보행자가 남아 ${info.extDirs.map((x) => `${DIR_LABEL[x.dir]}쪽 +${x.sec}초`).join(", ")} 보행신호를 늘렸어요`
-            : `스마트교차로가 초록불을 ${fmt(info.baseGreen, 0)}→${fmt(info.greenEnd, 0)}초로 조정했어요`}
+            ? `보행신호 연장: ${info.extDirs.map((x) => `${DIR_LABEL[x.dir]}쪽 +${x.sec}초`).join(", ")}`
+            : `녹색시간 조정: ${fmt(info.baseGreen, 0)}→${fmt(info.greenEnd, 0)}초 (스마트교차로)`}
         </div>
       )}
       <div className="mt-1.5">
-        <LineChart title="방향별 줄 선 차량" unit="대" height={78} xLabel={(x) => fmtTime(x)} series={DIRS.map((d) => ({ name: `${DIR_LABEL[d]}쪽`, values: xy(d) }))} />
+        <LineChart title="방향별 대기행렬" unit="대" height={78} xLabel={(x) => fmtTime(x)} series={DIRS.map((d) => ({ name: `${DIR_LABEL[d]}쪽`, values: xy(d) }))} />
       </div>
     </Glass>
   );
@@ -91,7 +92,9 @@ export function SignalOpsCard({ c }: { c: SimController }) {
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="rounded-md bg-white/5 px-2 py-1">
-      <div className="text-[10px] text-zinc-400">{label}</div>
+      <div className="text-[10px] text-zinc-400">
+        <Term>{label}</Term>
+      </div>
       <div className="truncate text-[13px] font-semibold text-zinc-50">{value}</div>
       {sub && <div className="text-[10px] text-zinc-400">{sub}</div>}
     </div>
@@ -99,7 +102,7 @@ function Stat({ label, value, sub }: { label: string; value: string; sub?: strin
 }
 
 /** 상단 좌측: ITS 시스템 켜기/끄기 */
-export function ITSCard({ c, onDetail }: { c: SimController; onDetail: () => void }) {
+export function ITSCard({ c, onDetail, className = "w-[300px]" }: { c: SimController; onDetail: () => void; className?: string }) {
   useController(c);
   const d = c.draft.its;
   const live = c.applied.its;
@@ -110,20 +113,20 @@ export function ITSCard({ c, onDetail }: { c: SimController; onDetail: () => voi
       key: "pedExtension" as const,
       icon: "🚶",
       name: "보행신호 자동연장",
-      desc: "남은 보행자가 있으면 초록불 연장",
+      desc: "잔류 보행자 검지 시 보행 녹색 연장",
       status: live.pedExtension.enabled
         ? sig.extDirs.length
-          ? `지금 연장 중: ${sig.extDirs.map((x) => `${DIR_LABEL[x.dir]}쪽 +${x.sec}초`).join(", ")}`
+          ? `연장 중: ${sig.extDirs.map((x) => `${DIR_LABEL[x.dir]}쪽 +${x.sec}초`).join(", ")}`
           : `연장 ${k.pedExtCount}회`
         : "꺼짐",
     },
-    { key: "smart" as const, icon: "🚦", name: "스마트교차로", desc: "밀린 방향에 초록불 더 주기", status: live.smart.enabled ? `자동 조정 ${k.smartAdjustCount}회` : "꺼짐" },
-    { key: "aiCrosswalk" as const, icon: "📷", name: "AI 횡단보도", desc: "우회전 차·보행자 감지 후 경고", status: live.aiCrosswalk.enabled ? `경고 ${k.aiWarnCount}회` : "꺼짐" },
+    { key: "smart" as const, icon: "🚦", name: "스마트교차로", desc: "대기행렬 기반 녹색시간 조정", status: live.smart.enabled ? `녹색시간 조정 ${k.smartAdjustCount}회` : "꺼짐" },
+    { key: "aiCrosswalk" as const, icon: "📷", name: "AI 횡단보도", desc: "도류화 우회전 차량·보행자 검지 경고", status: live.aiCrosswalk.enabled ? `경고 ${k.aiWarnCount}회` : "꺼짐" },
   ];
   return (
     <Glass
       title="ITS 시스템"
-      className="w-[300px]"
+      className={className}
       right={
         <button onClick={onDetail} className="text-[10px] text-sky-300 hover:underline">
           세부 설정
@@ -139,7 +142,10 @@ export function ITSCard({ c, onDetail }: { c: SimController; onDetail: () => voi
                 {r.icon}
               </span>
               <div className="min-w-0 flex-1">
-                <div className="text-[12px] font-medium text-zinc-100">{r.name}</div>
+                <div className="flex items-center gap-1 text-[12px] font-medium text-zinc-100">
+                  {r.name}
+                  <HelpTip text={GLOSSARY[r.name]} label={`${r.name} 설명`} />
+                </div>
                 <div className="truncate text-[10px] text-zinc-400">{live[r.key].enabled ? r.status : r.desc}</div>
               </div>
               <button
@@ -218,7 +224,7 @@ function BoardPreview({ c }: { c: SimController }) {
           const vehicle = b.facing === "vehicle";
           return (
             <div key={b.id} className="flex w-20 flex-col items-center gap-0.5">
-              <span className="whitespace-nowrap text-[9px] text-zinc-400">{vehicle ? "운전자용" : "보행자용"}</span>
+              <span className="whitespace-nowrap text-[9px] text-zinc-400">{vehicle ? "차량용" : "보행자용"}</span>
               <LedBoard state={st} pedType={pedType} height={vehicle ? 112 : pedType === 1 ? 56 : 100} />
               <span className="whitespace-nowrap text-[9px] text-zinc-300">{BOARD_CASE_INFO[String(st.case)]?.level}</span>
             </div>
@@ -239,7 +245,7 @@ function DirCounts({ c }: { c: SimController }) {
     <table className="mt-2 w-full table-fixed border-separate border-spacing-y-0.5 text-[10px]">
       <thead>
         <tr className="text-zinc-400">
-          <th className="w-[38%] text-left font-normal">방향별</th>
+          <th className="w-[38%] text-left font-normal">방향</th>
           {DIRS.map((d) => (
             <th key={d} className="font-normal">
               {DIR_LABEL[d]}
@@ -250,7 +256,7 @@ function DirCounts({ c }: { c: SimController }) {
       <tbody className="tabular-nums">
         {live.pedExtension.enabled && (
           <tr>
-            <td className="text-zinc-300">보행 연장 (회)</td>
+            <td className="text-zinc-300">보행신호 연장 (회)</td>
             {DIRS.map((d) => {
               const on = active.get(d);
               return (
@@ -271,7 +277,7 @@ function DirCounts({ c }: { c: SimController }) {
             <td className="text-zinc-300">AI 경고 (회)</td>
             {DIRS.map((d) => (
               <td key={d} className="text-center">
-                <span className={`inline-block min-w-7 rounded px-1 py-0.5 ${slipDirs.has(d) ? "bg-white/5 text-zinc-200" : "text-zinc-600"}`} title={slipDirs.has(d) ? undefined : "교통섬 우회전 차로 없음"}>
+                <span className={`inline-block min-w-7 rounded px-1 py-0.5 ${slipDirs.has(d) ? "bg-white/5 text-zinc-200" : "text-zinc-600"}`} title={slipDirs.has(d) ? undefined : "미설치 (도류화 차로 없음)"}>
                   {slipDirs.has(d) ? k.byDir[d].aiWarn.total : "-"}
                 </span>
               </td>

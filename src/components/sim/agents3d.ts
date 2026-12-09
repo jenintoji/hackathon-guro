@@ -1,6 +1,8 @@
 "use client";
 
 import * as THREE from "three";
+import { glowMat, nightOnly } from "./night";
+import { glowTexture } from "./textures";
 import { VEHICLE_SPECS } from "@/sim/config";
 import { OUT_DIR } from "@/sim/geometry";
 import type { Crosswalk, Pedestrian, VehicleType } from "@/sim/types";
@@ -16,8 +18,20 @@ const chromeMat = new THREE.MeshStandardMaterial({ color: "#d6d9dc", metalness: 
 const tireMat = new THREE.MeshStandardMaterial({ color: "#161617", roughness: 0.95 });
 const rimMat = new THREE.MeshStandardMaterial({ color: "#a9adb2", metalness: 0.9, roughness: 0.28 });
 const trimMat = new THREE.MeshStandardMaterial({ color: "#202326", roughness: 0.6 });
-const headMat = new THREE.MeshStandardMaterial({ color: "#f3f4f1", emissive: "#fffbe8", emissiveIntensity: 0.35, roughness: 0.2 });
-export const tailMat = new THREE.MeshStandardMaterial({ color: "#7d0f12", emissive: "#5a0000", emissiveIntensity: 0.4, roughness: 0.3 });
+const headMat = glowMat(new THREE.MeshStandardMaterial({ color: "#f3f4f1", emissive: "#fffbe8", emissiveIntensity: 0.35, roughness: 0.2 }), 0.35, 4);
+export const tailMat = glowMat(new THREE.MeshStandardMaterial({ color: "#7d0f12", emissive: "#a00000", emissiveIntensity: 0.4, roughness: 0.3 }), 0.25, 1.8);
+/** 야간 전조등 불빛 (도로에 비치는 빛, 밤에만 보임) */
+const beamMat = nightOnly(new THREE.MeshBasicMaterial({ color: "#fff1cf", transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+const beamGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+function addBeam(g: THREE.Group, width: number) {
+  if (!beamMat.map) beamMat.map = glowTexture();
+  const m = new THREE.Mesh(beamGeo, beamMat);
+  m.scale.set(13, 1, width * 2.4);
+  m.position.set(6.5, 0.06, 0);
+  m.userData.keep = true;
+  m.renderOrder = 4;
+  g.add(m);
+}
 export const brakeMat = new THREE.MeshStandardMaterial({ color: "#ff2a1a", emissive: "#ff1a0a", emissiveIntensity: 2.2, roughness: 0.3 });
 
 // 국내 차량 색상 분포에 가깝게 (흰·회·검 위주)
@@ -283,7 +297,9 @@ function makeTruck(id: number) {
 }
 
 export function makeVehicle(type: VehicleType, id: number) {
-  return type === "car" ? makeCar(id) : type === "bus" ? makeBus(id) : makeTruck(id);
+  const g = type === "car" ? makeCar(id) : type === "bus" ? makeBus(id) : makeTruck(id);
+  addBeam(g, type === "car" ? 1.8 : 2.5);
+  return g;
 }
 
 // ───────── 사람 ─────────

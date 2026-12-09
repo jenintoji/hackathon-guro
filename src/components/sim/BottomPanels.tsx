@@ -6,9 +6,9 @@ import { DIRS, DIR_LABEL, type Dir } from "@/sim/types";
 import { type SimController, useController } from "./controller";
 import { RISK_LABEL, serviceGrade } from "./kpiDefs";
 import { LineChart, SERIES_COLORS } from "./LineChart";
-import { fmt, fmtTime } from "./ui";
+import { fmt, fmtTime, Term } from "./ui";
 
-function Panel({ title, right, children }: { title: string; right?: React.ReactNode; children: React.ReactNode }) {
+function Panel({ title, right, children }: { title: React.ReactNode; right?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="flex min-h-0 min-w-0 flex-col rounded-lg border border-zinc-800 bg-[#18181b] p-2.5">
       <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -35,13 +35,13 @@ export function MiniMap({ c }: { c: SimController }) {
   };
   const legend = [
     { c: "#ef4444", l: "신호등", on: true },
-    { c: "#338ced", l: "차량 대기열 감지", on: its.smart.enabled },
-    { c: "#00a888", l: "보행자 감지", on: its.pedExtension.enabled },
+    { c: "#338ced", l: "대기행렬 검지", on: its.smart.enabled },
+    { c: "#00a888", l: "보행자 검지", on: its.pedExtension.enabled },
     { c: "#22d3ee", l: "보행신호 연장 중", on: its.pedExtension.enabled },
     { c: "#d28e05", l: "AI 카메라·전광판", on: its.aiCrosswalk.enabled },
   ];
   return (
-    <Panel title="교차로 지도 · 센서 위치">
+    <Panel title="교차로 평면도 · 검지기 위치">
       <div className="flex h-full gap-2">
         <ul className="flex w-[118px] shrink-0 flex-col gap-1.5 text-[11px]">
           {legend.map((x) => (
@@ -99,10 +99,10 @@ export function MiniMap({ c }: { c: SimController }) {
 
 type Trend = "queue" | "speed" | "pedWait" | "risk";
 const TRENDS: { id: Trend; label: string; unit: string }[] = [
-  { id: "queue", label: "줄 선 차량", unit: "대" },
-  { id: "speed", label: "평균 속도", unit: "km/h" },
-  { id: "pedWait", label: "보행자 대기", unit: "초" },
-  { id: "risk", label: "위험 점수", unit: "점" },
+  { id: "queue", label: "대기행렬", unit: "대" },
+  { id: "speed", label: "평균 통행속도", unit: "km/h" },
+  { id: "pedWait", label: "보행 대기시간", unit: "초" },
+  { id: "risk", label: "가상 위험도", unit: "점" },
 ];
 
 export function VolumePanel({ c }: { c: SimController }) {
@@ -120,7 +120,9 @@ export function VolumePanel({ c }: { c: SimController }) {
       <div className="grid h-full grid-cols-2 gap-2">
         <figure className="flex min-h-0 flex-col">
           <figcaption className="flex justify-between text-[11px] text-zinc-400">
-            <span>방향별 통과 차량 (최근 1분)</span>
+            <span className="flex items-center gap-1">
+              <Term tip="최근 1분간 진입 방향별 처리교통량을 1시간 기준으로 환산">방향별 처리교통량</Term>
+            </span>
             <span className="text-zinc-500">대/시</span>
           </figcaption>
           <div className="relative flex min-h-0 flex-1 items-end gap-3 px-1 pb-4 pt-3">
@@ -161,35 +163,37 @@ export function GradePanel({ c, onDetail }: { c: SimController; onDetail: () => 
   const ey = 52 - R * Math.sin(angle);
   return (
     <Panel
-      title="교차로 소통 등급"
+      title={<Term>서비스 수준(LOS)</Term>}
       right={
         <button onClick={onDetail} className="text-[10px] text-sky-300 hover:underline">
-          전체 지표
+          통계·분석
         </button>
       }
     >
       <div className="flex h-full gap-2">
-        <div className="flex w-[130px] shrink-0 flex-col items-center justify-center" title="차 1대당 멈춰 있던 평균 시간으로 A(매우 원활)~F(매우 혼잡) 판정. 정지 지체 기준 간이 판정입니다.">
-          <svg viewBox="0 0 100 60" className="w-full" role="img" aria-label={`소통 등급 ${warm ? "집계 전" : g.grade}`}>
+        <div className="flex w-[130px] shrink-0 flex-col items-center justify-center">
+          <svg viewBox="0 0 100 60" className="w-full" role="img" aria-label={`서비스 수준 ${warm ? "집계 전" : g.grade}`}>
             <path d="M 8 52 A 42 42 0 0 1 92 52" fill="none" stroke="#27272a" strokeWidth="8" strokeLinecap="round" />
             {!warm && <path d={`M 8 52 A 42 42 0 0 1 ${ex} ${ey}`} fill="none" stroke={g.color} strokeWidth="8" strokeLinecap="round" />}
             <text x="50" y="44" textAnchor="middle" fontSize="22" fontWeight="700" fill={warm ? "#52525b" : g.color}>
               {warm ? "-" : g.grade}
             </text>
             <text x="50" y="57" textAnchor="middle" fontSize="7" fill="#a1a1aa">
-              {warm ? "준비 시간 집계 전" : g.label}
+              {warm ? "워밍업 · 집계 전" : g.label}
             </text>
           </svg>
         </div>
         <dl className="grid min-w-0 flex-1 grid-cols-2 content-center gap-1.5">
           {[
-            ["차 1대당 멈춘 시간", warm ? "-" : `${fmt(k.avgWaitTime)}초`],
-            ["평균 속도", warm ? "-" : `${fmt(k.avgSpeed)}km/h`],
-            ["다 건넌 보행자", warm ? "-" : `${fmt(k.pedCompletion)}%`],
-            ["위험 점수 (가상)", warm ? "-" : `${fmt(k.riskScore)}점`],
+            ["평균 정지지체", warm ? "-" : `${fmt(k.avgWaitTime)}초`],
+            ["평균 통행속도", warm ? "-" : `${fmt(k.avgSpeed)}km/h`],
+            ["횡단 완료율", warm ? "-" : `${fmt(k.pedCompletion)}%`],
+            ["가상 위험도", warm ? "-" : `${fmt(k.riskScore)}점`],
           ].map(([l, v]) => (
             <div key={l} className="rounded-md bg-white/5 px-2 py-1">
-              <dt className="truncate text-[10px] text-zinc-400">{l}</dt>
+              <dt className="truncate text-[10px] text-zinc-400">
+                <Term>{l}</Term>
+              </dt>
               <dd className="text-[14px] font-semibold tabular-nums text-zinc-50">{v}</dd>
             </div>
           ))}
@@ -222,21 +226,13 @@ export function AlertsPanel({ c }: { c: SimController }) {
             </li>
           );
         })}
-        {!items.length && <li className="text-[11px] text-zinc-600">실행하면 위험 상황과 ITS 작동 알림이 여기에 표시됩니다.</li>}
+        {!items.length && <li className="text-[11px] text-zinc-600">위험 상황·ITS 작동 알림 없음</li>}
       </ul>
     </Panel>
   );
 }
 
-/** 엔진 로그 문구를 일반 사용자용으로 */
+/** 엔진 로그 문구 정리 (현시 코드 제거) */
 function friendly(msg: string) {
-  return msg
-    .replace(/TTC ([\d.]+)초/, "충돌까지 $1초")
-    .replace("차량-보행자 ", "차·보행자 ")
-    .replace("최소거리 위반", "너무 가까움")
-    .replace("급감속", "급브레이크")
-    .replace("도류화", "교통섬 우회전로")
-    .replace("보행 적색 시 잔류 보행자", "빨간불인데 보행자가 남아 있음")
-    .replace(/P(\d) /, "")
-    .replace("녹색", "초록불");
+  return msg.replace(/P(\d) /, "");
 }

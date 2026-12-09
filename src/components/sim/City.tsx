@@ -2,11 +2,15 @@
 
 import { useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { armInfo, CROSSWALK_WIDTH, dist, IN_DIR, OUT_DIR, rightOf } from "@/sim/geometry";
+import { add, armInfo, bezier, CROSSWALK_WIDTH, dist, IN_DIR, mul, OUT_DIR, rightOf, turnTarget } from "@/sim/geometry";
 import { Rng } from "@/sim/rng";
 import { DIRS, type Dir, type Vec2 } from "@/sim/types";
 import type { SimController } from "./controller";
-import { barkTexture, BILLBOARD_COUNT, billboardTexture, facadeMaps, leafTexture, paverPbr, type FacadeKind } from "./textures";
+import { glowMat, nightOnly } from "./night";
+import { barkTexture, BILLBOARD_COUNT, billboardTexture, facadeEmissive, facadeMaps, glowTexture, leafTexture, paverPbr, type FacadeKind } from "./textures";
+
+/** 보도 높이 (차도보다 15cm 높음, 연석으로 구분) */
+export const SIDEWALK_Y = 0.15;
 
 // 주간 도심 배경: 보도블록·연석·가로수·가로등·가드레일·건물(사무동/커튼월/아파트)·원경 빌딩
 
@@ -14,9 +18,9 @@ import { barkTexture, BILLBOARD_COUNT, billboardTexture, facadeMaps, leafTexture
 
 const roofMat = new THREE.MeshStandardMaterial({ color: "#9a9c9f", roughness: 0.95 });
 const roofUnitMat = new THREE.MeshStandardMaterial({ color: "#c9cbcd", roughness: 0.7, metalness: 0.2 });
-const curbMat = new THREE.MeshStandardMaterial({ color: "#c9c6bf", roughness: 0.85 });
+const curbMat = new THREE.MeshStandardMaterial({ color: "#cfccc4", roughness: 0.78 });
 const metalMat = new THREE.MeshStandardMaterial({ color: "#8c939b", metalness: 0.6, roughness: 0.45 });
-const lampHeadMat = new THREE.MeshStandardMaterial({ color: "#e9eef2", roughness: 0.4 });
+const lampHeadMat = glowMat(new THREE.MeshStandardMaterial({ color: "#e9eef2", emissive: "#ffe2b0", roughness: 0.4 }), 0, 4);
 let trunkMat: THREE.MeshStandardMaterial | null = null;
 let leafMats: THREE.MeshStandardMaterial[] | null = null;
 function treeMats() {
@@ -47,14 +51,14 @@ function facadeMaterial(kind: FacadeKind, variant: number, rx: number, ry: numbe
   let m = facadeCache.get(key);
   if (!m) {
     const base = facadeMaps(kind, variant);
-    const [map, roughnessMap] = [base.map, base.roughnessMap].map((t) => {
+    const [map, roughnessMap, emissiveMap] = [base.map, base.roughnessMap, facadeEmissive(kind, variant)].map((t) => {
       const c = t.clone();
       c.wrapS = c.wrapT = THREE.RepeatWrapping;
       c.repeat.set(rx, ry);
       c.needsUpdate = true;
       return c;
     });
-    m = new THREE.MeshStandardMaterial({ map, roughnessMap, roughness: 1, metalness: kind === "glass" ? 0.35 : 0.08, envMapIntensity: 1.3 });
+    m = glowMat(new THREE.MeshStandardMaterial({ map, roughnessMap, emissiveMap, emissive: "#ffffff", roughness: 1, metalness: kind === "glass" ? 0.35 : 0.08, envMapIntensity: 1.3 }), 0, 1.15);
     facadeCache.set(key, m);
   }
   return m;
@@ -81,7 +85,11 @@ function Building({ b }: { b: Bld }) {
     return [sx, sx, roofMat, roofMat, sz, sz];
   }, [b]);
   const bb = b.billboard;
-  const bbTex = useMemo(() => (bb ? billboardTexture(bb.idx) : null), [bb]);
+  const bbMat = useMemo(() => {
+    if (!bb) return null;
+    const t = billboardTexture(bb.idx);
+    return glowMat(new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: "#ffffff", roughness: 0.6 }), 0, 0.9);
+  }, [bb]);
   return (
     <group>
       <mesh position={[b.x, b.h / 2, b.z]} material={mats} castShadow receiveShadow>
@@ -96,10 +104,9 @@ function Building({ b }: { b: Bld }) {
           <boxGeometry args={[u.s * 1.6, u.s, u.s]} />
         </mesh>
       ))}
-      {bb && bbTex && (
-        <mesh position={[b.x + bb.nx * (b.w / 2 + 0.1), bb.y, b.z + bb.nz * (b.d / 2 + 0.1)]} rotation={[0, Math.atan2(bb.nx, bb.nz), 0]}>
+      {bb && bbMat && (
+        <mesh position={[b.x + bb.nx * (b.w / 2 + 0.1), bb.y, b.z + bb.nz * (b.d / 2 + 0.1)]} rotation={[0, Math.atan2(bb.nx, bb.nz), 0]} material={bbMat}>
           <planeGeometry args={[Math.min(10, (bb.nx ? b.d : b.w) * 0.7), 5.5]} />
-          <meshStandardMaterial map={bbTex} roughness={0.6} />
         </mesh>
       )}
     </group>
@@ -122,11 +129,14 @@ function Skyline() {
     return out;
   }, []);
   const mat = useMemo(() => {
-    const map = facadeMaps("office", 1).map.clone();
-    map.wrapS = map.wrapT = THREE.RepeatWrapping;
-    map.repeat.set(2, 3);
-    map.needsUpdate = true;
-    return new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0.1 });
+    const [map, emissiveMap] = [facadeMaps("office", 1).map, facadeEmissive("office", 1)].map((t) => {
+      const c = t.clone();
+      c.wrapS = c.wrapT = THREE.RepeatWrapping;
+      c.repeat.set(2, 3);
+      c.needsUpdate = true;
+      return c;
+    });
+    return glowMat(new THREE.MeshStandardMaterial({ map, emissiveMap, emissive: "#ffffff", roughness: 0.6, metalness: 0.1 }), 0, 0.7);
   }, []);
   useLayoutEffect(() => {
     const im = ref.current;
@@ -246,22 +256,115 @@ function Railings({ rails }: { rails: { a: Vec2; b: Vec2 }[] }) {
   );
 }
 
-/** 사각 지면 (UV = 미터 → 보도블록 반복) */
-function Pavement({ x0, x1, z0, z1 }: { x0: number; x1: number; z0: number; z1: number }) {
+/** 보도 (차도보다 높은 판, UV = 미터 → 보도블록 반복) */
+function Pavement({ pts }: { pts: Vec2[] }) {
   const geo = useMemo(() => {
     const s = new THREE.Shape();
-    s.moveTo(x0, -z0);
-    s.lineTo(x1, -z0);
-    s.lineTo(x1, -z1);
-    s.lineTo(x0, -z1);
+    pts.forEach((q, i) => (i ? s.lineTo(q.x, -q.y) : s.moveTo(q.x, -q.y)));
     s.closePath();
     return new THREE.ShapeGeometry(s);
-  }, [x0, x1, z0, z1]);
+  }, [pts]);
   const tex = useMemo(() => paverPbr(), []);
   return (
-    <mesh geometry={geo} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]} receiveShadow>
+    <mesh geometry={geo} rotation={[-Math.PI / 2, 0, 0]} position={[0, SIDEWALK_Y, 0]} receiveShadow>
       <meshStandardMaterial map={tex.map} roughnessMap={tex.roughnessMap} normalMap={tex.normalMap} color="#d8d2c8" roughness={1} side={THREE.DoubleSide} />
     </mesh>
+  );
+}
+
+function inside(p: Vec2, poly: Vec2[]) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i];
+    const b = poly[j];
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) c = !c;
+  }
+  return c;
+}
+
+/** 연석: 화강석 경계석(폭 25cm, 높이 20cm)을 1m 단위로 이어 붙임. 보도·교통섬·분리대 쪽으로 붙여 차도 면을 드러냄 */
+function CurbStones({ lines }: { lines: { pts: Vec2[]; poly: Vec2[] }[] }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const stones = useMemo(() => {
+    const out: { x: number; z: number; ang: number; len: number }[] = [];
+    for (const { pts, poly } of lines)
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const L = dist(a, b);
+        if (L < 0.05) continue;
+        const u = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
+        let n = { x: -u.y, y: u.x };
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        if (!inside({ x: mid.x + n.x * 0.4, y: mid.y + n.y * 0.4 }, poly)) n = { x: -n.x, y: -n.y };
+        const k = Math.max(1, Math.ceil(L / 1.0));
+        const seg = L / k;
+        for (let j = 0; j < k; j++) {
+          const s = (j + 0.5) * seg;
+          out.push({ x: a.x + u.x * s + n.x * 0.12, z: a.y + u.y * s + n.y * 0.12, ang: Math.atan2(u.y, u.x), len: Math.max(0.1, seg - 0.015) });
+        }
+      }
+    return out;
+  }, [lines]);
+  useLayoutEffect(() => {
+    const im = ref.current;
+    if (!im) return;
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    stones.forEach((st, i) => {
+      q.setFromAxisAngle(up, -st.ang);
+      m.compose(new THREE.Vector3(st.x, SIDEWALK_Y + 0.03 - 0.1, st.z), q, new THREE.Vector3(st.len, 1, 1));
+      im.setMatrixAt(i, m);
+    });
+    im.instanceMatrix.needsUpdate = true;
+  }, [stones]);
+  const geo = useMemo(() => {
+    // 위 모서리를 둥글게 깎은 단면을 길이 방향(x)으로 뽑음
+    const sh = new THREE.Shape();
+    const w = 0.25;
+    const h = 0.2;
+    const r = 0.035;
+    sh.moveTo(-w / 2, -h / 2);
+    sh.lineTo(w / 2, -h / 2);
+    sh.lineTo(w / 2, h / 2 - r);
+    sh.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2);
+    sh.lineTo(-w / 2 + r, h / 2);
+    sh.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r);
+    sh.closePath();
+    const g = new THREE.ExtrudeGeometry(sh, { depth: 1, bevelEnabled: false, curveSegments: 3 });
+    g.translate(0, 0, -0.5);
+    g.rotateY(Math.PI / 2); // 뽑은 방향(z) → x
+    return g;
+  }, []);
+  return <instancedMesh key={stones.length} ref={ref} args={[geo, curbMat, stones.length]} castShadow receiveShadow />;
+}
+
+/** 야간 가로등 불빛이 바닥에 퍼지는 모습 (밤에만 보임) */
+let poolMat: THREE.MeshBasicMaterial | null = null;
+function lampPoolMat() {
+  if (!poolMat) poolMat = nightOnly(new THREE.MeshBasicMaterial({ color: "#ffcf8f", map: glowTexture(), transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+  return poolMat;
+}
+function LampPools({ lamps }: { lamps: { p: Vec2; dir: Vec2 }[] }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const mat = useMemo(() => lampPoolMat(), []);
+  useLayoutEffect(() => {
+    const im = ref.current;
+    if (!im) return;
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+    lamps.forEach((l, i) => {
+      const L = Math.hypot(l.dir.x, l.dir.y) || 1;
+      m.compose(new THREE.Vector3(l.p.x + (l.dir.x / L) * 2.4, SIDEWALK_Y + 0.05, l.p.y + (l.dir.y / L) * 2.4), q, new THREE.Vector3(18, 18, 1));
+      im.setMatrixAt(i, m);
+    });
+    im.instanceMatrix.needsUpdate = true;
+  }, [lamps]);
+  return (
+    <instancedMesh key={lamps.length} ref={ref} args={[undefined, mat, lamps.length]} renderOrder={4} frustumCulled={false}>
+      <planeGeometry args={[1, 1]} />
+    </instancedMesh>
   );
 }
 
@@ -274,7 +377,23 @@ export function City({ c }: { c: SimController }) {
     const slipPts = net.paths.filter((p) => p.channelized).flatMap((p) => p.points.slice(2, -2));
     const nearSlip = (p: Vec2, r: number) => slipPts.some((q) => dist(p, q) < r) || net.polygons.some((pl) => pl.kind === "island" && pl.pts.some((q) => dist(p, q) < r * 0.8));
     const cwFar = net.half + 0.6 + CROSSWALK_WIDTH + 2;
-    const curbs: { a: Vec2; b: Vec2 }[] = [];
+    // 보도: 사분면마다 두 도로 가장자리 사이. 모서리는 둥글게(반경 5m), 교통섬 우회전로가 있으면 그 바깥 곡선을 따름
+    const FAR = net.armLength + 20;
+    const sidewalks: Vec2[][] = [];
+    const curbLines: { pts: Vec2[]; poly: Vec2[] }[] = [];
+    for (const d of DIRS) {
+      const t = turnTarget(d, "R");
+      const wi = armInfo(cfg, d).win;
+      const wo = armInfo(cfg, t).wout;
+      const K0 = add(mul(rightOf(IN_DIR[d]), wi), mul(rightOf(IN_DIR[t]), -wo));
+      const corner = net.slipOuter[d] ?? bezier(add(K0, mul(OUT_DIR[d], 5)), K0, add(K0, mul(OUT_DIR[t], 5)), 10);
+      const edge = [at(d, FAR, wi), ...corner, add(mul(OUT_DIR[t], FAR), mul(rightOf(IN_DIR[t]), -wo))];
+      const poly = [...edge, add(mul(OUT_DIR[d], FAR), mul(OUT_DIR[t], FAR))];
+      sidewalks.push(poly);
+      curbLines.push({ pts: edge, poly });
+    }
+    for (const pl of net.polygons)
+      if (pl.kind === "island" || pl.kind === "median") curbLines.push({ pts: [...pl.pts, pl.pts[0]], poly: pl.pts });
     const rails: { a: Vec2; b: Vec2 }[] = [];
     const trees: { p: Vec2; s: number; seed: number }[] = [];
     const lamps: { p: Vec2; dir: Vec2 }[] = [];
@@ -285,11 +404,6 @@ export function City({ c }: { c: SimController }) {
         [info.win, 1],
         [-info.wout, -1],
       ] as const) {
-        for (let s = net.half; s < net.armLength; s += 6) {
-          const a = at(d, s, q);
-          const b = at(d, Math.min(net.armLength, s + 6), q);
-          if (!nearSlip(a, 4) && !nearSlip(b, 4)) curbs.push({ a, b });
-        }
         // 교차로 인근 보도 가드레일 (횡단보도 구간 제외)
         const ra = at(d, cwFar + 1.5, q + side * 0.5);
         const rb = at(d, cwFar + 24, q + side * 0.5);
@@ -335,7 +449,7 @@ export function City({ c }: { c: SimController }) {
             buildings.push({ x, z, w, d: dd, h, kind, variant: Math.floor(brng.next() * 3), units, billboard });
           }
       }
-    return { curbs, rails, trees, lamps, blocks, buildings };
+    return { sidewalks, curbLines, rails, trees, lamps, blocks, buildings };
   }, [cfg, net]);
 
   const ext = net.armLength + 40;
@@ -349,25 +463,20 @@ export function City({ c }: { c: SimController }) {
         <planeGeometry args={[ext * 2, ext * 2]} />
         <meshStandardMaterial color="#5a5c60" roughness={0.95} />
       </mesh>
-      {decor.blocks.map((b, i) => (
-        <Pavement key={i} {...b} />
+      {decor.sidewalks.map((pts, i) => (
+        <Pavement key={i} pts={pts} />
       ))}
-      {decor.curbs.map((k, i) => {
-        const L = dist(k.a, k.b);
-        const ang = Math.atan2(k.b.y - k.a.y, k.b.x - k.a.x);
-        return (
-          <mesh key={i} position={[(k.a.x + k.b.x) / 2, 0.08, (k.a.y + k.b.y) / 2]} rotation={[0, -ang, 0]} material={curbMat} receiveShadow>
-            <boxGeometry args={[L, 0.16, 0.25]} />
-          </mesh>
-        );
-      })}
-      <Railings rails={decor.rails} />
-      {decor.trees.map((t, i) => (
-        <Tree key={i} p={t.p} s={t.s} seed={t.seed} />
-      ))}
-      {decor.lamps.map((l, i) => (
-        <Lamp key={i} p={l.p} dir={l.dir} />
-      ))}
+      <CurbStones lines={decor.curbLines} />
+      <group position={[0, SIDEWALK_Y, 0]}>
+        <Railings rails={decor.rails} />
+        {decor.trees.map((t, i) => (
+          <Tree key={i} p={t.p} s={t.s} seed={t.seed} />
+        ))}
+        {decor.lamps.map((l, i) => (
+          <Lamp key={i} p={l.p} dir={l.dir} />
+        ))}
+      </group>
+      <LampPools lamps={decor.lamps} />
       {decor.buildings.map((b, i) => (
         <Building key={i} b={b} />
       ))}

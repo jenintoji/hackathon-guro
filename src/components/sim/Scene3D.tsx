@@ -1,20 +1,20 @@
 "use client";
 
-import { Environment, Html, Lightformer, Line, OrbitControls, Sky } from "@react-three/drei";
+import { Environment, Html, Lightformer, Line, OrbitControls, Sky, Stars } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
+import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { ToneMappingMode } from "postprocessing";
 import { Component, Suspense, useEffect, useMemo, useRef, type ReactNode } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { VEHICLE_SPECS } from "@/sim/config";
-import { CROSSWALK_WIDTH, OUT_DIR, IN_DIR, rightOf, dist } from "@/sim/geometry";
-import { DIR_LABEL, DIRS, type Dir, type Network, type SimEvent, type Vec2 } from "@/sim/types";
+import { CROSSWALK_WIDTH, OUT_DIR, IN_DIR, rightOf, dist, pointAt } from "@/sim/geometry";
+import { DIR_LABEL, DIRS, type Dir, type Network, type SimEvent, type Turn, type Vec2 } from "@/sim/types";
 import { brakeMat, disposePed, leavePed, makePed, makeVehicle, tailMat, updatePed } from "./agents3d";
 import { City } from "./City";
 import { type SimController, useController } from "./controller";
 import { SERIES_COLORS } from "./LineChart";
-import { FlowArrows } from "./SceneDecor";
+import { setNight } from "./night";
 import { AICrosswalkEquipment, CrosswalkFurniture, PedSignals, SignalPoles } from "./Structures";
 import { asphaltPbr, ENV_HDRI, repeatedGrass, wornPaintTexture, type PbrSet } from "./textures";
 
@@ -23,14 +23,25 @@ export interface ViewOptions {
   showZones: boolean;
   showQueue: boolean;
   showRisk: boolean;
-  showFlow: boolean;
   /** 그림자 (저사양 PC에서는 끄기) */
   shadows: boolean;
   /** 사실적 효과: 주변 차폐(접촉 그늘)·필름 톤·가장자리 어둡게 (저사양 PC에서는 끄기) */
   realistic: boolean;
   /** AI 인식 표시: 차량·보행자 감지 박스와 연결선 (관제 화면 느낌) */
   aiHud: boolean;
+  /** AI 감지 박스를 표시할 대상 (차종별·보행자) */
+  hudTypes: HudTypes;
+  /** 야간 모드: 어두운 하늘·가로등·창문 불빛·전조등 */
+  night: boolean;
+  /** 특정 진입 방향·회전 차량만 강조 (나머지는 반투명). null = 전체 */
+  focusDir: Dir | null;
+  focusTurn: Turn | null;
 }
+
+export type HudTarget = "car" | "bus" | "truck" | "ped";
+export type HudTypes = Record<HudTarget, boolean>;
+/** 감지 박스 색 (대상별로 구분) */
+export const HUD_COLOR: Record<HudTarget, string> = { car: "#4ade80", bus: "#facc15", truck: "#fb923c", ped: "#22d3ee" };
 
 export type Selection = { kind: "vehicle"; id: number } | { kind: "ped"; id: number } | { kind: "signal"; dir: Dir } | null;
 
@@ -122,17 +133,102 @@ function RoadNetwork({ net }: { net: Network }) {
       {stripes.map((s, i) => (
         <Strip key={`s${i}`} a={s.a} b={s.b} width={s.w} color="#f5f5f5" y={Y + 0.015} />
       ))}
+      <LaneArrows net={net} />
+      <SlipMarkings net={net} />
     </group>
   );
+}
+
+/** 노면 방향 화살표: 차로마다 진행 가능 방향(좌회전·직진·우회전과 조합)을 도색 */
+function arrowShapes(turns: Turn[], base: Vec2, f: Vec2) {
+  const r = rightOf(f);
+  const P = (lx: number, ly: number): Vec2 => ({ x: base.x + r.x * lx + f.x * ly, y: base.y + r.y * lx + f.y * ly });
+  const poly = (pts: [number, number][]) => shapeFrom(pts.map(([a, b]) => P(a, b)));
+  const hasT = turns.includes("T");
+  const top = hasT ? 3.6 : 3.0;
+  const out = [poly([[-0.15, 0], [0.15, 0], [0.15, top], [-0.15, top]])];
+  if (hasT) out.push(poly([[-0.55, 3.5], [0.55, 3.5], [0, 5.2]]));
+  for (const t of turns) {
+    if (t === "T") continue;
+    const sg = t === "R" ? 1 : -1;
+    const y = hasT ? 1.8 : 2.7;
+    out.push(poly([[0, y], [sg * 1.0, y], [sg * 1.0, y + 0.3], [0, y + 0.3]]));
+    out.push(poly([[sg * 0.95, y - 0.4], [sg * 0.95, y + 0.7], [sg * 1.75, y + 0.15]]));
+  }
+  return out;
+}
+const arrowMat = new THREE.MeshStandardMaterial({ color: "#f1f1ec", roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2 });
+
+/**
+ * 우회전 도류화 차로 노면표시: 양측 차로 경계 실선, 우회전 화살표(차로와 일직선),
+ * 횡단보도 예고(◇) 표시
+ */
+function SlipMarkings({ net }: { net: Network }) {
+  const geo = useMemo(() => {
+    const shapes: THREE.Shape[] = [];
+    const half = net.laneWidth / 2 - 0.2;
+    const hv = (a: number): Vec2 => ({ x: Math.cos(a), y: Math.sin(a) });
+    for (const p of net.paths) {
+      if (!p.channelized) continue;
+      // 경계 실선 (분기~합류 회전 구간)
+      for (const side of [-1, 1]) {
+        for (let s = p.turnStartS; s < p.turnEndS - 0.05; s += 0.8) {
+          const s2 = Math.min(p.turnEndS, s + 0.85);
+          const a = pointAt(p, s);
+          const b = pointAt(p, s2);
+          const na = rightOf(hv(a.heading));
+          const nb = rightOf(hv(b.heading));
+          const q = (pt: Vec2, n: Vec2, o: number): Vec2 => ({ x: pt.x + n.x * (side * half + o), y: pt.y + n.y * (side * half + o) });
+          shapes.push(shapeFrom([q(a.pos, na, -0.075), q(a.pos, na, 0.075), q(b.pos, nb, 0.075), q(b.pos, nb, -0.075)]));
+        }
+      }
+      // 우회전 화살표: 분기 테이퍼가 끝나 도류화 차로가 진입로와 평행해지는 구간에 진입 방향과 일직선으로 배치
+      const a0 = pointAt(p, p.turnStartS).pos;
+      const back = OUT_DIR[p.from];
+      shapes.push(...arrowShapes(["R"], { x: a0.x + back.x * 5.8, y: a0.y + back.y * 5.8 }, IN_DIR[p.from]));
+      const cross = p.crossings.find((c) => c.s > p.turnStartS - 2 && c.s < p.turnEndS + 2);
+      if (cross) {
+        // 횡단보도 예고 (◇)
+        const dm = pointAt(p, Math.max(p.turnStartS - 3, cross.s - CROSSWALK_WIDTH / 2 - 7.5));
+        const f = hv(dm.heading);
+        const r = rightOf(f);
+        const D = (lx: number, ly: number): Vec2 => ({ x: dm.pos.x + r.x * lx + f.x * ly, y: dm.pos.y + r.y * lx + f.y * ly });
+        const outer = shapeFrom([D(0, 0), D(1.0, 2.25), D(0, 4.5), D(-1.0, 2.25)]);
+        const hole = new THREE.Path();
+        [D(0, 0.5), D(-0.75, 2.25), D(0, 4.0), D(0.75, 2.25)].forEach((v, i) => (i ? hole.lineTo(v.x, -v.y) : hole.moveTo(v.x, -v.y)));
+        hole.closePath();
+        outer.holes.push(hole);
+        shapes.push(outer);
+      }
+    }
+    return new THREE.ShapeGeometry(shapes);
+  }, [net]);
+  return <mesh geometry={geo} material={arrowMat} rotation={[-Math.PI / 2, 0, 0]} position={[0, Y + 0.012, 0]} receiveShadow />;
+}
+function LaneArrows({ net }: { net: Network }) {
+  const geo = useMemo(() => {
+    const shapes: THREE.Shape[] = [];
+    for (const d of DIRS)
+      for (const lane of net.inLanes[d]) {
+        const stop = lane.center[1];
+        // 우회전 도류화가 있으면 우회전은 도류화 차로로 분리 → 본선 바깥 차로는 직진만 표시
+        const turns = net.slipOuter[d] ? lane.turns.filter((t) => t !== "R") : lane.turns;
+        if (!turns.length) continue;
+        for (const back of [13, 45]) shapes.push(...arrowShapes(turns, { x: stop.x + OUT_DIR[d].x * back, y: stop.y + OUT_DIR[d].y * back }, IN_DIR[d]));
+      }
+    return new THREE.ShapeGeometry(shapes);
+  }, [net]);
+  return <mesh geometry={geo} material={arrowMat} rotation={[-Math.PI / 2, 0, 0]} position={[0, Y + 0.012, 0]} receiveShadow />;
 }
 
 // ───────── 차량 / 보행자 (명령형 풀) ─────────
 
 // ───────── AI 인식 표시 (감지 박스·연결선) ─────────
 const HUD_H = { car: 1.65, bus: 3.5, truck: 3.4 } as const;
-const hudVehMat = new THREE.LineBasicMaterial({ color: "#4ade80", transparent: true, opacity: 0.95, depthTest: false, toneMapped: false });
-const hudPedMat = new THREE.LineBasicMaterial({ color: "#22d3ee", transparent: true, opacity: 0.95, depthTest: false, toneMapped: false });
-const hudFillMat = new THREE.MeshBasicMaterial({ color: "#4ade80", transparent: true, opacity: 0.16, depthWrite: false, toneMapped: false });
+const hudLineMat = (c: string) => new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.95, depthTest: false, toneMapped: false });
+const hudVehMats = { car: hudLineMat(HUD_COLOR.car), bus: hudLineMat(HUD_COLOR.bus), truck: hudLineMat(HUD_COLOR.truck) };
+const hudPedMat = hudLineMat(HUD_COLOR.ped);
+const hudFillMats = Object.fromEntries((["car", "bus", "truck"] as const).map((t) => [t, new THREE.MeshBasicMaterial({ color: HUD_COLOR[t], transparent: true, opacity: 0.16, depthWrite: false, toneMapped: false })])) as Record<"car" | "bus" | "truck", THREE.MeshBasicMaterial>;
 const hudGeoCache = new Map<string, THREE.BufferGeometry>();
 function hudBox(key: string, w: number, h: number, d: number) {
   let g = hudGeoCache.get(key);
@@ -147,12 +243,13 @@ function addVehicleHud(g: THREE.Group, type: "car" | "bus" | "truck") {
   const { length: L, width: W } = VEHICLE_SPECS[type];
   const h = HUD_H[type];
   const hud = new THREE.Group();
-  const box = new THREE.LineSegments(hudBox(`v-${type}`, L + 0.3, h, W + 0.3), hudVehMat);
+  const box = new THREE.LineSegments(hudBox(`v-${type}`, L + 0.3, h, W + 0.3), hudVehMats[type]);
   box.position.set(-L / 2, h / 2 + 0.02, 0);
   box.renderOrder = 10;
-  const fill = new THREE.Mesh(hudFillGeo, hudFillMat);
+  const fill = new THREE.Mesh(hudFillGeo, hudFillMats[type]);
   fill.scale.set(L + 0.3, 1, W + 0.3);
   fill.position.set(-L / 2, 0.08, 0);
+  fill.userData.keep = true;
   hud.add(box, fill);
   g.add(hud);
   g.userData.hud = hud;
@@ -167,7 +264,7 @@ function addPedHud(g: THREE.Group) {
 
 /** 가까운 차량끼리 잇는 얇은 선 (관제 네트워크 느낌) */
 const MAX_LINKS = 900;
-function HudLinks({ c }: { c: SimController }) {
+function HudLinks({ c, types }: { c: SimController; types: HudTypes }) {
   const geo = useMemo(() => {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MAX_LINKS * 6), 3));
@@ -179,7 +276,7 @@ function HudLinks({ c }: { c: SimController }) {
   useFrame(() => {
     const lg = ref.current?.geometry;
     if (!lg) return;
-    const vs = c.sim.vehicles;
+    const vs = c.sim.vehicles.filter((v) => types[v.type]);
     const arr = (lg.attributes.position as THREE.BufferAttribute).array as Float32Array;
     let n = 0;
     for (let i = 0; i < vs.length && n < MAX_LINKS; i++) {
@@ -217,7 +314,26 @@ function HudLinks({ c }: { c: SimController }) {
   return <lineSegments ref={ref} geometry={geo} material={mat} renderOrder={9} frustumCulled={false} />;
 }
 
-function Agents({ c, selection, hud }: { c: SimController; selection: Selection; hud: boolean }) {
+/** 강조 대상이 아닌 차량: 반투명 회색 */
+const ghostMat = new THREE.MeshStandardMaterial({ color: "#b4bcc8", transparent: true, opacity: 0.14, depthWrite: false, roughness: 0.6 });
+function setGhost(g: THREE.Group, on: boolean) {
+  if (!!g.userData.ghost === on) return;
+  g.userData.ghost = on;
+  g.traverse((o) => {
+    if (!(o instanceof THREE.Mesh) || o.userData.keep) return;
+    if (on) {
+      o.userData.mat0 = o.material;
+      o.userData.shadow0 = o.castShadow;
+      o.material = ghostMat;
+      o.castShadow = false;
+    } else if (o.userData.mat0) {
+      o.material = o.userData.mat0;
+      o.castShadow = o.userData.shadow0;
+    }
+  });
+}
+
+function Agents({ c, selection, hud, hudTypes, focusDir, focusTurn }: { c: SimController; selection: Selection; hud: boolean; hudTypes: HudTypes; focusDir: Dir | null; focusTurn: Turn | null }) {
   const vehRoot = useRef<THREE.Group>(null);
   const pedRoot = useRef<THREE.Group>(null);
   const ring = useRef<THREE.Mesh>(null);
@@ -256,9 +372,13 @@ function Agents({ c, selection, hud }: { c: SimController; selection: Selection;
       }
       g.position.set(v.pos.x, 0.01, v.pos.y);
       g.rotation.y = -v.heading;
-      (g.userData.hud as THREE.Object3D).visible = hud;
-      const braking = v.braking || v.v < 0.3;
-      for (const t of g.userData.tails as THREE.Mesh[]) t.material = braking ? brakeMat : tailMat;
+      const dim = (focusDir !== null && v.path.from !== focusDir) || (focusTurn !== null && v.path.turn !== focusTurn);
+      setGhost(g, dim);
+      (g.userData.hud as THREE.Object3D).visible = hud && hudTypes[v.type] && !dim;
+      if (!dim) {
+        const braking = v.braking || v.v < 0.3;
+        for (const t of g.userData.tails as THREE.Mesh[]) t.material = braking ? brakeMat : tailMat;
+      }
     }
     for (const [id, g] of veh) if (!seen.has(id)) {
         vehRoot.current?.remove(g);
@@ -275,7 +395,7 @@ function Agents({ c, selection, hud }: { c: SimController; selection: Selection;
         pedRoot.current?.add(g);
       }
       updatePed(g, p, dt);
-      (g.userData.hud as THREE.Object3D).visible = hud && p.state !== "done";
+      (g.userData.hud as THREE.Object3D).visible = hud && hudTypes.ped && p.state !== "done";
     }
     // 횡단을 마친 보행자는 바로 지우지 않고 보도를 따라 걸어가며 사라지게 함
     for (const [id, g] of ped)
@@ -533,7 +653,8 @@ function Picker({ c, onSelect }: { c: SimController; onSelect: (s: Selection) =>
 const SUN: [number, number, number] = [120, 190, 80];
 
 /** 태양광: 교차로 주변 300m 범위에 그림자 */
-function SunLight() {
+const MOON: [number, number, number] = [-90, 160, -60];
+function SunLight({ position = SUN, intensity = 2.6, color = "#fff4e2" }: { position?: [number, number, number]; intensity?: number; color?: string }) {
   const ref = useRef<THREE.DirectionalLight>(null);
   useEffect(() => {
     const l = ref.current;
@@ -552,7 +673,7 @@ function SunLight() {
     l.target.position.set(0, 0, 0);
     l.target.updateMatrixWorld();
   }, []);
-  return <directionalLight ref={ref} position={SUN} intensity={2.6} color="#fff4e2" castShadow />;
+  return <directionalLight ref={ref} position={position} intensity={intensity} color={color} castShadow />;
 }
 
 
@@ -595,41 +716,59 @@ export default function Scene3D({
   cameraApi: React.MutableRefObject<CameraApi | null>;
 }) {
   const net = c.sim.net;
+  const night = view.night;
+  useEffect(() => setNight(night), [night]);
   return (
     <Canvas shadows={view.shadows} camera={{ position: [50, 58, 64], fov: 45, near: 0.5, far: 2500 }} dpr={[1, 2]} gl={{ antialias: true, toneMappingExposure: 1.05 }}>
-      {/* 맑은 낮: 물리 기반 하늘 + 태양광(그림자) + 하늘/지면 반사광 */}
-      <color attach="background" args={["#cfe0ee"]} />
-      <fog attach="fog" args={["#d6e2ec", 320, 1100]} />
-      <Sky distance={4500} sunPosition={SUN} turbidity={5} rayleigh={0.9} mieCoefficient={0.004} mieDirectionalG={0.85} />
-      {/* 주변 반사광: 하늘·지면·태양을 큐브맵으로 구워 차량 도장·유리창에 비치게 함 (외부 파일 없음) */}
-      {/* 실사 도시 HDRI(Poly Haven, CC0)로 반사광을 만들고, 불러오기 실패·로딩 중엔 절차적 환경으로 대체 */}
-      <EnvErrorBoundary fallback={<ProceduralEnv />}>
-        <Suspense fallback={<ProceduralEnv />}>
-          <Environment files={ENV_HDRI} environmentIntensity={0.85} />
-        </Suspense>
-      </EnvErrorBoundary>
-      <hemisphereLight args={["#dbe9ff", "#8f8574", 0.55]} />
-      <SunLight />
+      {night ? (
+        <>
+          {/* 야간: 어두운 남색 하늘 + 별 + 약한 달빛, 가로등·창문·전조등이 주 광원 */}
+          <color attach="background" args={["#060a14"]} />
+          <fog attach="fog" args={["#0a1020", 260, 950]} />
+          <Stars radius={700} depth={120} count={2500} factor={5} saturation={0} fade speed={0} />
+          <EnvErrorBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <Environment files={ENV_HDRI} environmentIntensity={0.06} />
+            </Suspense>
+          </EnvErrorBoundary>
+          <hemisphereLight args={["#2b3a5c", "#14110d", 0.35]} />
+          <SunLight position={MOON} intensity={0.45} color="#9fb6ff" />
+        </>
+      ) : (
+        <>
+          {/* 맑은 낮: 물리 기반 하늘 + 태양광(그림자) + 실사 도시 HDRI 반사광 (불러오기 실패·로딩 중엔 절차적 환경) */}
+          <color attach="background" args={["#cfe0ee"]} />
+          <fog attach="fog" args={["#d6e2ec", 320, 1100]} />
+          <Sky distance={4500} sunPosition={SUN} turbidity={5} rayleigh={0.9} mieCoefficient={0.004} mieDirectionalG={0.85} />
+          <EnvErrorBoundary fallback={<ProceduralEnv />}>
+            <Suspense fallback={<ProceduralEnv />}>
+              <Environment files={ENV_HDRI} environmentIntensity={0.85} />
+            </Suspense>
+          </EnvErrorBoundary>
+          <hemisphereLight args={["#dbe9ff", "#8f8574", 0.55]} />
+          <SunLight />
+        </>
+      )}
       <City c={c} />
       <RoadNetwork net={net} />
       <CrosswalkFurniture net={net} />
       <SignalPoles c={c} net={net} onSelect={onSelect} />
       <PedSignals c={c} net={net} />
       <AICrosswalkEquipment c={c} net={net} />
-      <Agents c={c} selection={selection} hud={view.aiHud} />
-      {view.aiHud && <HudLinks c={c} />}
+      <Agents c={c} selection={selection} hud={view.aiHud} hudTypes={view.hudTypes} focusDir={view.focusDir} focusTurn={view.focusTurn} />
+      {view.aiHud && <HudLinks c={c} types={view.hudTypes} />}
       {view.showQueue && <QueueOverlay c={c} net={net} />}
       {view.showRisk && <RiskMarkers c={c} />}
       {view.showZones && <Zones c={c} net={net} />}
       <ExtendingCrosswalks c={c} net={net} />
       {view.showPaths && <PathLines net={net} />}
-      {view.showFlow && <FlowArrows c={c} />}
       <Picker c={c} onSelect={onSelect} />
       <OrbitControls makeDefault maxPolarAngle={Math.PI / 2.15} minDistance={10} maxDistance={400} />
       <CameraRig apiRef={cameraApi} net={net} />
       {view.realistic ? (
         <EffectComposer multisampling={0}>
-          <N8AO aoRadius={2.2} distanceFalloff={0.8} intensity={2.4} quality="medium" halfRes />
+          <N8AO aoRadius={2.2} distanceFalloff={0.8} intensity={night ? 1.2 : 2.4} quality="medium" halfRes />
+          <Bloom intensity={night ? 0.9 : 0.15} luminanceThreshold={night ? 0.55 : 0.95} luminanceSmoothing={0.2} mipmapBlur />
           <SMAA />
           <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
           <Vignette offset={0.32} darkness={0.38} />

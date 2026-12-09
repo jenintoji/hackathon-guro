@@ -76,7 +76,7 @@ export function LineChart({
       </figcaption>
       {empty ? (
         <div className="flex items-center justify-center text-[11px] text-zinc-600" style={{ height: H }}>
-          실행 후 데이터가 표시됩니다
+          데이터 없음 (실행 전)
         </div>
       ) : (
         <div className="relative">

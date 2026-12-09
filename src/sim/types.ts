@@ -197,6 +197,8 @@ export interface Network {
   aiPoles: { crosswalkId: string; pos: Vec2; camFace: Vec2; height: number }[];
   detectZones: { id: string; kind: "smart" | "ai" | "ped"; pts: Vec2[] }[];
   inLanes: Record<Dir, { turns: Turn[]; center: Vec2[] }[]>;
+  /** 교통섬 우회전로 바깥 경계 (진입 도로 가장자리 → 곡선 → 진출 도로 가장자리). 보도 모서리를 이 선으로 자른다 */
+  slipOuter: Partial<Record<Dir, Vec2[]>>;
 }
 
 // ───────────────────────── 런타임 상태 ─────────────────────────
